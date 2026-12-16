@@ -1,40 +1,91 @@
-MODULE  := github.com/mhamillwork/unicast-to-multicast-relay
-BIN     := bin/mcast-relay
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-LDFLAGS := -s -w -X main.version=$(VERSION)
+# SPDX-License-Identifier: MIT
 
-.PHONY: build test lint integration loadtest loadtest-nfr docker docker-multiarch fmt clean
+CC	?= gcc
+PREFIX	?= /usr/local
+BINDIR	:= bin
+OBJDIR	:= build
 
-build:
-	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/mcast-relay
-	CGO_ENABLED=0 go build -trimpath -o bin/pkt ./cmd/pkt
+CFLAGS	:= -std=gnu11 -O2 -g \
+	   -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
+	   -Wmissing-prototypes -Wformat=2 -Wundef -Wcast-qual \
+	   -D_GNU_SOURCE -Iinclude
+LDFLAGS	:=
 
-test:
-	@ip link show lo 2>/dev/null | grep -q MULTICAST || ip link set lo multicast on 2>/dev/null || sudo -n ip link set lo multicast on 2>/dev/null || true
-	go test ./...
+CORE_SRCS := \
+	src/gp_log.c \
+	src/gp_proto.c \
+	src/gp_net.c \
+	src/gp_config.c
 
-lint:
-	@test -z "$$(gofmt -l cmd internal test)" || { gofmt -l cmd internal test; exit 1; }
-	go vet ./...
-	go vet -tags integration ./...
+DAEMON_SRCS := \
+	$(CORE_SRCS) \
+	src/gp_reflector.c \
+	src/gp_gateway.c \
+	src/main.c
 
-fmt:
-	gofmt -w cmd internal test
+CTL_SRCS := \
+	src/gp_log.c \
+	src/gp_proto.c \
+	src/gp_net.c \
+	src/gpctl.c
 
-integration: build
-	go test -tags integration -count=1 -timeout 180s ./test/integration/
+DAEMON_OBJS := $(patsubst src/%.c,$(OBJDIR)/%.o,$(DAEMON_SRCS))
+CTL_OBJS    := $(patsubst src/%.c,$(OBJDIR)/%.o,$(CTL_SRCS))
+CORE_OBJS   := $(patsubst src/%.c,$(OBJDIR)/%.o,$(CORE_SRCS))
 
-loadtest: build
-	go run ./test/load -duration 3s -payload 64
+TARGET_DAEMON := $(BINDIR)/group-plane
+TARGET_CTL    := $(BINDIR)/gpctl
 
-loadtest-nfr: build
-	go run ./test/load -duration 5s -payload 64 -strict
+TEST_BINS := $(OBJDIR)/test_proto $(OBJDIR)/test_config
 
-docker:
-	docker build -t mcast-relay:dev .
+.PHONY: all clean test test-unit test-e2e sanitize install uninstall
 
-docker-multiarch:
-	docker buildx build --platform linux/amd64,linux/arm64 -t mcast-relay:dev .
+all: $(TARGET_DAEMON) $(TARGET_CTL)
+
+$(BINDIR) $(OBJDIR):
+	mkdir -p $@
+
+$(OBJDIR)/%.o: src/%.c | $(OBJDIR)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(TARGET_DAEMON): $(DAEMON_OBJS) | $(BINDIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(TARGET_CTL): $(CTL_OBJS) | $(BINDIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(OBJDIR)/test_proto: tests/test_proto.c $(CORE_OBJS) | $(OBJDIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(OBJDIR)/test_config: tests/test_config.c $(CORE_OBJS) | $(OBJDIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+test-unit: $(TEST_BINS)
+	./$(OBJDIR)/test_proto
+	./$(OBJDIR)/test_config
+
+test-e2e: all
+	bash tests/test_e2e.sh
+
+test: test-unit test-e2e
+
+sanitize:
+	$(MAKE) OBJDIR=build-san BINDIR=bin-san \
+		CFLAGS="$(CFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
+		LDFLAGS="-fsanitize=address,undefined" test-unit
+	$(MAKE) OBJDIR=build-san BINDIR=bin-san \
+		CFLAGS="$(CFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
+		LDFLAGS="-fsanitize=address,undefined" all
+	BIN_DIR=bin-san bash tests/test_e2e.sh
+	rm -rf build-san bin-san
+
+install: all
+	install -d $(DESTDIR)$(PREFIX)/bin
+	install -m 0755 $(TARGET_DAEMON) $(DESTDIR)$(PREFIX)/bin/group-plane
+	install -m 0755 $(TARGET_CTL) $(DESTDIR)$(PREFIX)/bin/gpctl
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/group-plane $(DESTDIR)$(PREFIX)/bin/gpctl
 
 clean:
-	rm -rf bin
+	rm -rf $(OBJDIR) $(BINDIR)

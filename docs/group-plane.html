@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Group plane — Azure</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #e6e6e6;
+    color: #111;
+    font: 13px/1.35 "IBM Plex Sans", "Segoe UI", sans-serif;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+  .lead { margin: 0 0 18px; max-width: 74ch; }
+  section {
+    background: #fff;
+    border: 1px solid #222;
+    margin: 0 0 18px;
+    padding: 12px 12px 8px;
+  }
+  h2 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  svg { width: 100%; height: auto; display: block; }
+  .note { font-size: 12px; margin: 8px 0 0; max-width: 90ch; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { border: 1px solid #222; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #f3f3f3; font-weight: 600; }
+  .titleblock { display: grid; grid-template-columns: 1.4fr 1fr; gap: 0; border: 1px solid #222; }
+  .titleblock div { border-right: 1px solid #222; border-bottom: 1px solid #222; padding: 6px 8px; }
+  .titleblock div:nth-child(2n) { border-right: 0; }
+  .k { display: block; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: #333; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Group plane on Azure</h1>
+  <p class="lead">Reference network: one AKS cluster, Azure VMs, one reflector VM, and an optional off-site LAN. The VNet never carries 239. Loopback is not a wire. ExpressRoute and VPN Gateway carry unicast only.</p>
+
+  <section aria-label="Sheet 1, Azure cluster">
+    <h2>Sheet 1 — Cluster A in Azure</h2>
+    <svg viewBox="0 0 1100 620" role="img" aria-label="AKS, an Azure VM, and an off-site LAN meet at one Azure reflector">
+      <rect x="16" y="16" width="700" height="500" fill="none" stroke="#111" stroke-width="1.5"/>
+      <text x="28" y="36" font-size="14" font-weight="600">Azure VNet — cluster A</text>
+      <text x="28" y="54" font-size="11">No L2. No 239 on any NIC. nftables drops 239.0.0.0/8 on the way out.</text>
+
+      <rect x="36" y="72" width="320" height="170" fill="#f7f7f7" stroke="#111"/>
+      <text x="48" y="92" font-size="12" font-weight="600">AKS node — mode node</text>
+      <text x="48" y="110" font-size="11">Cilium unicast only. Multicast flag off.</text>
+      <rect x="52" y="128" width="80" height="40" fill="#fff" stroke="#111"/>
+      <text x="76" y="152" font-size="12">Pod</text>
+      <rect x="200" y="128" width="130" height="40" fill="#fff" stroke="#1d4e89"/>
+      <text x="214" y="146" font-size="12">Node gateway</text>
+      <text x="228" y="160" font-size="10">hostNetwork</text>
+      <line x1="132" y1="148" x2="200" y2="148" stroke="#1d4e89" stroke-width="2"/>
+      <text x="140" y="142" font-size="10" fill="#1d4e89">unicast</text>
+      <text x="48" y="196" font-size="10">Other pods on this node get a unicast copy here.</text>
+      <text x="48" y="212" font-size="10">They do not use loopback.</text>
+
+      <rect x="376" y="72" width="310" height="170" fill="#f7f7f7" stroke="#111"/>
+      <text x="388" y="92" font-size="12" font-weight="600">Azure VM — mode cloud</text>
+      <text x="388" y="110" font-size="11">Not a Kubernetes node. 239 stays on lo.</text>
+      <rect x="392" y="128" width="90" height="40" fill="#fff" stroke="#0b6b2a"/>
+      <text x="414" y="152" font-size="12">App on lo</text>
+      <rect x="530" y="128" width="130" height="40" fill="#fff" stroke="#1d4e89"/>
+      <text x="544" y="146" font-size="12">Cloud gateway</text>
+      <text x="552" y="160" font-size="10">NIC is unicast</text>
+      <line x1="482" y1="148" x2="530" y2="148" stroke="#0b6b2a" stroke-width="2"/>
+      <text x="486" y="142" font-size="10" fill="#0b6b2a">239 lo</text>
+
+      <rect x="220" y="280" width="250" height="64" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="248" y="304" font-size="13" font-weight="600">Reflector VM, active</text>
+      <text x="236" y="324" font-size="11">Unicast. One cluster id. Same region.</text>
+      <rect x="490" y="290" width="160" height="48" fill="#fff" stroke="#111" stroke-dasharray="4 3"/>
+      <text x="512" y="310" font-size="12">Standby VM</text>
+      <text x="504" y="326" font-size="10">Idle until 3 missed heartbeats</text>
+
+      <line x1="265" y1="168" x2="300" y2="280" stroke="#1d4e89" stroke-width="1.5"/>
+      <line x1="595" y1="168" x2="400" y2="280" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="300" y="250" font-size="10" fill="#1d4e89">unicast on the VNet</text>
+
+      <text x="36" y="380" font-size="12" font-weight="600">ExpressRoute or VPN Gateway</text>
+      <text x="36" y="400" font-size="11">Unicast only. Does not carry 239. No VRRP on this path.</text>
+      <line x1="345" y1="344" x2="345" y2="430" stroke="#1d4e89" stroke-width="1.5"/>
+
+      <rect x="36" y="430" width="640" height="64" fill="#f7f7f7" stroke="#0b6b2a"/>
+      <text x="48" y="452" font-size="12" font-weight="600">Off-site LAN — not an Azure subnet</text>
+      <text x="48" y="472" font-size="11">Appliance —239→ one lan gateway. That host unicasts to the reflector. The appliance runs no agent.</text>
+
+      <rect x="740" y="16" width="340" height="500" fill="none" stroke="#111" stroke-width="1.5"/>
+      <text x="756" y="40" font-size="14" font-weight="600">Cluster B</text>
+      <text x="756" y="60" font-size="11">Second AKS cluster. Own reflector VM.</text>
+      <rect x="760" y="88" width="300" height="80" fill="#f7f7f7" stroke="#111"/>
+      <text x="776" y="116" font-size="12">Same 239 number is allowed on lo.</text>
+      <text x="776" y="136" font-size="11">It does not join cluster A.</text>
+      <rect x="800" y="200" width="220" height="56" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="828" y="232" font-size="12" font-weight="600">Reflector B</text>
+      <line x1="716" y1="312" x2="740" y2="312" stroke="#111" stroke-width="1.5"/>
+      <line x1="726" y1="304" x2="726" y2="320" stroke="#111" stroke-width="1.5"/>
+      <text x="668" y="304" font-size="11">no packet</text>
+      <text x="756" y="300" font-size="11">Gateways reject any other reflector address.</text>
+
+    </svg>
+    <p class="note">Green is 239 on loopback or on the off-site LAN. Blue is unicast UDP. The VNet, the VPN, and ExpressRoute are blue.</p>
+  </section>
+
+  <section aria-label="Sheet 2, pod send">
+    <h2>Sheet 2 — AKS pod send</h2>
+    <svg viewBox="0 0 1100 240" role="img" aria-label="Pod send stays unicast on Azure and becomes 239 only on loopback or the off-site LAN">
+      <rect x="16" y="80" width="90" height="44" fill="#fff" stroke="#111"/>
+      <text x="46" y="106" font-size="12">Pod</text>
+      <rect x="160" y="80" width="130" height="44" fill="#fff" stroke="#1d4e89"/>
+      <text x="178" y="106" font-size="12">Node gateway</text>
+      <rect x="350" y="80" width="160" height="44" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="372" y="106" font-size="12">Reflector VM</text>
+      <rect x="570" y="24" width="150" height="44" fill="#fff" stroke="#1d4e89"/>
+      <text x="590" y="50" font-size="12">Azure VM gateway</text>
+      <rect x="570" y="140" width="150" height="44" fill="#fff" stroke="#0b6b2a"/>
+      <text x="592" y="166" font-size="12">Off-site gateway</text>
+      <rect x="780" y="24" width="120" height="44" fill="#fff" stroke="#0b6b2a"/>
+      <text x="804" y="50" font-size="12">App on lo</text>
+      <rect x="780" y="140" width="130" height="44" fill="#fff" stroke="#111"/>
+      <text x="800" y="166" font-size="12">Appliance</text>
+
+      <line x1="106" y1="102" x2="160" y2="102" stroke="#1d4e89" stroke-width="2"/>
+      <text x="108" y="94" font-size="10" fill="#1d4e89">unicast</text>
+      <line x1="290" y1="102" x2="350" y2="102" stroke="#1d4e89" stroke-width="2"/>
+      <text x="292" y="94" font-size="10" fill="#1d4e89">one unicast</text>
+      <line x1="510" y1="92" x2="570" y2="46" stroke="#1d4e89" stroke-width="2"/>
+      <line x1="510" y1="112" x2="570" y2="162" stroke="#1d4e89" stroke-width="2"/>
+      <text x="514" y="70" font-size="10" fill="#1d4e89">other gateways only</text>
+      <line x1="720" y1="46" x2="780" y2="46" stroke="#0b6b2a" stroke-width="2"/>
+      <text x="728" y="38" font-size="10" fill="#0b6b2a">239 on lo</text>
+      <line x1="720" y1="162" x2="780" y2="162" stroke="#0b6b2a" stroke-width="2"/>
+      <text x="724" y="154" font-size="10" fill="#0b6b2a">239 on LAN</text>
+      <text x="16" y="214" font-size="12">The reflector does not send the packet back to the node that just sent it, and not one copy per pod.</text>
+    </svg>
+  </section>
+
+  <section aria-label="Sheet 3, link table">
+    <h2>Sheet 3 — What Azure carries</h2>
+    <table>
+      <thead>
+        <tr><th>Link</th><th>On that link</th><th>Not on that link</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Pod to node gateway</td><td>Unicast UDP inside the node. Cilium.</td><td>239.</td></tr>
+        <tr><td>Node gateway to reflector VM</td><td>Unicast UDP on the VNet. Source is the node.</td><td>239. A spoofed pod address.</td></tr>
+        <tr><td>Reflector to other gateways</td><td>One unicast per other gateway that has members.</td><td>The sender. Cluster B.</td></tr>
+        <tr><td>Azure VM process</td><td>239 on lo only.</td><td>239 on the NIC. A dummy interface.</td></tr>
+        <tr><td>ExpressRoute or VPN Gateway</td><td>Unicast UDP to the off-site lan gateway.</td><td>239. GRE. VRRP.</td></tr>
+        <tr><td>Off-site LAN</td><td>239 between the appliance and the one lan gateway.</td><td>A second gateway. An agent on the appliance.</td></tr>
+        <tr><td>Heartbeat</td><td>Unicast each second to the active reflector.</td><td>Data in that message.</td></tr>
+        <tr><td>Standby reflector VM</td><td>Nothing until three missed 1-second heartbeats.</td><td>A virtual IP.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="titleblock" aria-label="Title block">
+    <div><span class="k">Drawing</span>Azure group plane, sheets 1–3</div>
+    <div><span class="k">Source</span>docs/design.rst, requirements.rst, platforms.rst</div>
+    <div><span class="k">Reference</span>AKS and Azure VMs. Off-site LAN only where the appliance cannot speak unicast.</div>
+    <div><span class="k">Not the example</span>Proxmox. Transit Gateway. Cilium multicast. Paid overlay.</div>
+  </section>
+</main>
+</body>
+</html>

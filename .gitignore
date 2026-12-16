@@ -1,6 +1,5 @@
-/bin/
-/dist/
-*.test
-coverage.out
-*.out
-.DS_Store
+build/
+build-san/
+bin/
+bin-san/
+*.o

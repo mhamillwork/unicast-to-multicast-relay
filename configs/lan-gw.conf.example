@@ -1,0 +1,25 @@
+# Cluster A — Off-site Linux LAN Gateway (single host on appliance VLAN)
+# Only ONE lan gateway per off-site LAN. A second one loops the group.
+# If multi-homed (LAN NIC + VPN/ExpressRoute NIC), set rp_filter=2 or 0 on lan_iface.
+
+role = lan
+cluster_id = 1001
+gateway_id = 301
+
+bind_addr = 0.0.0.0
+data_port = 7000
+ctrl_port = 7001
+
+reflector_active = 10.10.0.10:7000:7001
+reflector_standby = 10.10.0.11:7000:7001
+
+lan_iface = eth1
+lan_ttl = 1
+
+max_payload = 1350
+hb_interval_ms = 1000
+hb_miss_limit = 3
+log_level = info
+
+group = feed-a 5000 239.1.1.10
+group = feed-b 5001 239.1.1.11

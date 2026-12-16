@@ -1,0 +1,16 @@
+# Cluster A — Active or Standby Reflector VM (Azure VNet)
+# Run two VMs per cluster with identical cluster_id and ports.
+# Gateways send to active and fail over to standby after 3 missed heartbeats.
+
+role = reflector
+cluster_id = 1001
+
+bind_addr = 0.0.0.0
+data_port = 7000
+ctrl_port = 7001
+
+# 1350 bytes keeps framed UDP under 1400 bytes (ExpressRoute safe)
+max_payload = 1350
+hb_interval_ms = 1000
+hb_miss_limit = 3
+log_level = info

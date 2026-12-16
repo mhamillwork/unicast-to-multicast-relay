@@ -1,0 +1,19 @@
+[Unit]
+Description=Group Plane Multicast Relay (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/group-plane -t -c /etc/group-plane/%i.conf
+ExecStart=/usr/local/bin/group-plane -c /etc/group-plane/%i.conf
+Restart=always
+RestartSec=1s
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
