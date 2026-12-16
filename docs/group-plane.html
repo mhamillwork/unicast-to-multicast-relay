@@ -51,21 +51,21 @@
       <text x="28" y="54" font-size="11">No L2. No 239 on any NIC. nftables drops 239.0.0.0/8 on the way out.</text>
 
       <rect x="36" y="72" width="320" height="170" fill="#f7f7f7" stroke="#111"/>
-      <text x="48" y="92" font-size="12" font-weight="600">AKS node — mode node</text>
-      <text x="48" y="110" font-size="11">Cilium unicast only. Multicast flag off.</text>
-      <rect x="52" y="128" width="80" height="40" fill="#fff" stroke="#111"/>
-      <text x="76" y="152" font-size="12">Pod</text>
-      <rect x="200" y="128" width="130" height="40" fill="#fff" stroke="#1d4e89"/>
-      <text x="214" y="146" font-size="12">Node gateway</text>
-      <text x="228" y="160" font-size="10">hostNetwork</text>
-      <line x1="132" y1="148" x2="200" y2="148" stroke="#1d4e89" stroke-width="2"/>
-      <text x="140" y="142" font-size="10" fill="#1d4e89">unicast</text>
-      <text x="48" y="196" font-size="10">Other pods on this node get a unicast copy here.</text>
-      <text x="48" y="212" font-size="10">They do not use loopback.</text>
+      <text x="48" y="92" font-size="12" font-weight="600">AKS pod — mode cloud (sidecar)</text>
+      <text x="48" y="110" font-size="11">Cilium unicast only. No DaemonSet. 239 stays on pod lo.</text>
+      <rect x="52" y="128" width="90" height="40" fill="#fff" stroke="#0b6b2a"/>
+      <text x="68" y="152" font-size="12">App on lo</text>
+      <rect x="200" y="128" width="136" height="40" fill="#fff" stroke="#1d4e89"/>
+      <text x="212" y="146" font-size="12">Cloud sidecar</text>
+      <text x="214" y="160" font-size="10">unicast over Cilium</text>
+      <line x1="142" y1="148" x2="200" y2="148" stroke="#0b6b2a" stroke-width="2"/>
+      <text x="150" y="142" font-size="10" fill="#0b6b2a">239 lo</text>
+      <text x="48" y="196" font-size="10">initContainer routes 239.0.0.0/8 to pod lo.</text>
+      <text x="48" y="212" font-size="10">Unmodified app binary; same model as VMs.</text>
 
       <rect x="376" y="72" width="310" height="170" fill="#f7f7f7" stroke="#111"/>
-      <text x="388" y="92" font-size="12" font-weight="600">Azure VM — mode cloud</text>
-      <text x="388" y="110" font-size="11">Not a Kubernetes node. 239 stays on lo.</text>
+      <text x="388" y="92" font-size="12" font-weight="600">Azure VM (Linux/Win) — mode cloud</text>
+      <text x="388" y="110" font-size="11">239 stays on lo (Linux) or KM-TEST (Windows).</text>
       <rect x="392" y="128" width="90" height="40" fill="#fff" stroke="#0b6b2a"/>
       <text x="414" y="152" font-size="12">App on lo</text>
       <rect x="530" y="128" width="130" height="40" fill="#fff" stroke="#1d4e89"/>
@@ -113,10 +113,10 @@
   <section aria-label="Sheet 2, pod send">
     <h2>Sheet 2 — AKS pod send</h2>
     <svg viewBox="0 0 1100 240" role="img" aria-label="Pod send stays unicast on Azure and becomes 239 only on loopback or the off-site LAN">
-      <rect x="16" y="80" width="90" height="44" fill="#fff" stroke="#111"/>
-      <text x="46" y="106" font-size="12">Pod</text>
+      <rect x="16" y="80" width="90" height="44" fill="#fff" stroke="#0b6b2a"/>
+      <text x="30" y="106" font-size="12">Pod app</text>
       <rect x="160" y="80" width="130" height="44" fill="#fff" stroke="#1d4e89"/>
-      <text x="178" y="106" font-size="12">Node gateway</text>
+      <text x="176" y="106" font-size="12">Cloud sidecar</text>
       <rect x="350" y="80" width="160" height="44" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
       <text x="372" y="106" font-size="12">Reflector VM</text>
       <rect x="570" y="24" width="150" height="44" fill="#fff" stroke="#1d4e89"/>
@@ -128,8 +128,8 @@
       <rect x="780" y="140" width="130" height="44" fill="#fff" stroke="#111"/>
       <text x="800" y="166" font-size="12">Appliance</text>
 
-      <line x1="106" y1="102" x2="160" y2="102" stroke="#1d4e89" stroke-width="2"/>
-      <text x="108" y="94" font-size="10" fill="#1d4e89">unicast</text>
+      <line x1="106" y1="102" x2="160" y2="102" stroke="#0b6b2a" stroke-width="2"/>
+      <text x="110" y="94" font-size="10" fill="#0b6b2a">239 pod lo</text>
       <line x1="290" y1="102" x2="350" y2="102" stroke="#1d4e89" stroke-width="2"/>
       <text x="292" y="94" font-size="10" fill="#1d4e89">one unicast</text>
       <line x1="510" y1="92" x2="570" y2="46" stroke="#1d4e89" stroke-width="2"/>
@@ -139,7 +139,7 @@
       <text x="728" y="38" font-size="10" fill="#0b6b2a">239 on lo</text>
       <line x1="720" y1="162" x2="780" y2="162" stroke="#0b6b2a" stroke-width="2"/>
       <text x="724" y="154" font-size="10" fill="#0b6b2a">239 on LAN</text>
-      <text x="16" y="214" font-size="12">The reflector does not send the packet back to the node that just sent it, and not one copy per pod.</text>
+      <text x="16" y="214" font-size="12">The reflector does not send the packet back to the pod sidecar that sent it; every worker runs the same cloud mode.</text>
     </svg>
   </section>
 
@@ -150,10 +150,10 @@
         <tr><th>Link</th><th>On that link</th><th>Not on that link</th></tr>
       </thead>
       <tbody>
-        <tr><td>Pod to node gateway</td><td>Unicast UDP inside the node. Cilium.</td><td>239.</td></tr>
-        <tr><td>Node gateway to reflector VM</td><td>Unicast UDP on the VNet. Source is the node.</td><td>239. A spoofed pod address.</td></tr>
+        <tr><td>Pod app to cloud sidecar</td><td>239 on pod lo only (initContainer route).</td><td>239 on pod eth0. DaemonSet.</td></tr>
+        <tr><td>Pod sidecar to reflector VM</td><td>Unicast UDP over Cilium / VNet. Source is the pod IP.</td><td>239. Cilium multicast.</td></tr>
         <tr><td>Reflector to other gateways</td><td>One unicast per other gateway that has members.</td><td>The sender. Cluster B.</td></tr>
-        <tr><td>Azure VM process</td><td>239 on lo only.</td><td>239 on the NIC. A dummy interface.</td></tr>
+        <tr><td>Azure VM process (Linux/Win)</td><td>239 on lo (Linux) or KM-TEST loopback (Windows).</td><td>239 on the NIC. A dummy interface.</td></tr>
         <tr><td>ExpressRoute or VPN Gateway</td><td>Unicast UDP to the off-site lan gateway.</td><td>239. GRE. VRRP.</td></tr>
         <tr><td>Off-site LAN</td><td>239 between the appliance and the one lan gateway.</td><td>A second gateway. An agent on the appliance.</td></tr>
         <tr><td>Heartbeat</td><td>Unicast each second to the active reflector.</td><td>Data in that message.</td></tr>

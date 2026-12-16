@@ -48,9 +48,10 @@ Each cluster has its own group plane.
 6. Cilium stays the pod unicast network. The group plane does not
    call Cilium multicast APIs and does not require
    ``multicast-enabled``.
-7. Azure is the reference. AKS nodes run **node** mode (unicast
-   between pods and the node gateway). Azure VMs run **cloud** mode
-   (``239`` stays on loopback). The cloud NIC carries unicast only.
+7. Azure is the reference. AKS pods (sidecar) and Azure VMs (Linux
+   and Windows) run the same **cloud** mode: ``239`` stays on the
+   worker's local loopback interface, and every cloud NIC carries
+   unicast UDP only.
 
 Payload
 =======
@@ -122,9 +123,9 @@ bridge does not pass.
 1. **Azure VMs.** Two VMs in one VNet. tcpdump on each NIC shows
    unicast UDP only, no ``239.0.0.0/8`` destinations. The receiving
    application still gets the payload from loopback.
-2. **AKS.** A pod sends to the node gateway. An Azure VM in the same
-   cluster receives the same payload. tcpdump on the node NIC and the
-   VM NIC shows unicast only.
+2. **AKS.** A pod sends ``239.x.x.x`` on its pod loopback to its
+   ``cloud`` sidecar. An Azure VM in the same cluster receives the same
+   payload. tcpdump on the node NIC and the VM NIC shows unicast only.
 3. **Off-site appliance.** The appliance sends wire multicast on its
    LAN. A pod in the matching AKS cluster receives the payload. The
    reverse works. A capture on VPN Gateway or ExpressRoute shows
@@ -134,6 +135,6 @@ bridge does not pass.
 5. **Membership.** A pod leaves. Within the heartbeat timeout it
    stops receiving. A new pod joins and starts receiving without a
    process restart on the sender.
-6. **Cilium upgrade.** Pod unicast to the local gateway still works
-   on the supported Cilium majors without turning Cilium multicast
-   on.
+6. **Cilium upgrade.** Pod sidecar unicast to the cluster reflector
+   still works on the supported Cilium majors without turning Cilium
+   multicast on.

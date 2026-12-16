@@ -126,32 +126,37 @@ cluster), dedicated to one cluster id.
 Repeat on the standby VM with the same ``cluster_id`` and ports. No
 VRRP, no shared VIP, no state replication between active and standby.
 
-2. Node gateway (AKS DaemonSet)
--------------------------------
+2. AKS Pod sidecar (cloud mode — no DaemonSet)
+----------------------------------------------
 
-**Where:** Every AKS worker node, running as a ``hostNetwork: true``
-DaemonSet. Cilium multicast stays **off**.
+**Where:** Sidecar container inside each AKS pod that needs multicast.
+No DaemonSet, no ``hostNetwork``, no Cilium multicast setting. Every
+multicast pod runs the same ``cloud`` mode as an Azure VM.
 
-**How pods use it:**
+**How it works inside the pod:**
 
-- A sending pod sends raw UDP payloads directly to
-  ``<NODE_IP>:<group_port>`` (e.g., ``5000``).
-- A receiving pod sends a 12-byte ``GPM1`` ``JOIN`` datagram every
-  1 second to ``<NODE_IP>:7002`` (``member_ctrl_port``) advertising its
-  UDP receive port, and sends ``LEAVE`` on exit.
-- Static pod targets may also be configured via ``static_member``.
+1. An ``initContainer`` (with ``NET_ADMIN``) runs once before the app
+   starts: ``ip link set lo multicast on && ip route replace
+   239.0.0.0/8 dev lo`` inside the pod's network namespace.
+2. The ``group-plane`` sidecar starts in ``role = cloud`` on that
+   shared pod ``lo``, derives a unique 32-bit ``gateway_id`` from
+   ``status.podIP``, and talks unicast UDP (ports ``7000``/``7001``)
+   over Cilium to the cluster reflector VM.
+3. The application container runs unmodified using standard
+   ``239.x.x.x`` multicast sockets.
 
 **Deploy:**
 
-Edit ``deploy/k8s/daemonset.yaml`` with your image, ``cluster_id``,
-reflector IPs, and groups, then apply:
+Edit ``deploy/k8s/pod-sidecar.yaml`` with your image, ``cluster_id``,
+reflector IPs, groups, and application container, then apply:
 
 ::
 
    kubectl create namespace group-plane
-   kubectl apply -f deploy/k8s/daemonset.yaml
+   kubectl apply -f deploy/k8s/pod-sidecar.yaml
 
-Each node derives a unique 32-bit ``gateway_id`` from ``status.hostIP``.
+*(The binary also retains optional ``node`` mode for unicast-native
+apps speaking ``GPM1`` directly; see ``configs/node-gw.conf.example``.)*
 
 3. Cloud gateway (Azure VM, non-Kubernetes)
 -------------------------------------------

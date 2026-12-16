@@ -8,6 +8,7 @@ COPY src ./src
 RUN make all
 
 FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/bin/group-plane /usr/local/bin/group-plane
 COPY --from=build /src/bin/gpctl /usr/local/bin/gpctl
 ENTRYPOINT ["/usr/local/bin/group-plane"]

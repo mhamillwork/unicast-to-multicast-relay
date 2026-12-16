@@ -64,10 +64,11 @@ reflector pair.
 | Role | Where it runs | Config example | How it runs |
 | --- | --- | --- | --- |
 | `reflector` | Two Azure Linux VMs per cluster (active + standby) | `configs/reflector.conf.example` | `systemd`: `group-plane -c /etc/group-plane/reflector.conf` |
-| `node` | Every AKS node (DaemonSet, `hostNetwork: true`) | `configs/node-gw.conf.example` | `deploy/k8s/daemonset.yaml` (Cilium carries unicast only) |
-| `cloud` (Linux) | Azure Linux VM (non-K8s) with local `239` apps on `lo` | `configs/cloud-gw.conf.example` | Run `deploy/systemd/azure-vm-mcast-setup.sh eth0`, then `systemd` |
-| `cloud` (Windows) | Azure Windows VM with local `239` apps on KM-TEST Loopback Adapter | `configs/cloud-gw-win.conf.example` | Run `deploy/windows/azure-vm-mcast-setup.ps1 -InstallService` (Windows Service) |
+| `cloud` (AKS Pod sidecar) | Sidecar container in each multicast AKS pod (no DaemonSet, no `hostNetwork`) | `deploy/k8s/pod-sidecar.yaml` | `initContainer` routes `239.0.0.0/8` to pod `lo`; sidecar bridges pod `lo` to reflector via Cilium unicast |
+| `cloud` (Linux VM) | Azure Linux VM with local `239` apps on `lo` | `configs/cloud-gw.conf.example` | Run `deploy/systemd/azure-vm-mcast-setup.sh eth0`, then `systemd` |
+| `cloud` (Windows VM) | Azure Windows VM with local `239` apps on KM-TEST Loopback Adapter | `configs/cloud-gw-win.conf.example` | Run `deploy/windows/azure-vm-mcast-setup.ps1 -InstallService` (Windows Service) |
 | `lan` | Single Linux (or Windows) host on an off-site appliance VLAN | `configs/lan-gw.conf.example` | `systemd` (or Windows Service); set `rp_filter=2` or `0` on `lan_iface` if multi-homed |
+| `node` *(optional)* | Dedicated unicast aggregator host for unicast-native clients | `configs/node-gw.conf.example` | Optional mode for apps that speak unicast + `GPM1` directly |
 
 See `docs/operations.rst` for step-by-step setup commands, port tables,
 firewall/NSG rules, signal handling (`SIGUSR1` stats), and verification tests.

@@ -17,24 +17,29 @@ the underlay packet is unicast UDP.
 
 One **group plane per cluster**. Three roles, one program:
 
-- **Gateway** — on every node and on every cloud VM that joins groups.
-  Also on a Linux host that sits on an off-site multicast LAN.
+- **Gateway** — runs in **cloud** mode beside every multicast worker
+  (as a sidecar in each multicast AKS pod, and as a service on every
+  Azure Linux or Windows VM). Also runs in **lan** mode on a single
+  host attached to an off-site multicast LAN.
 - **Reflector** — one active process per cluster, plus a standby.
   Gateways send it one copy. It sends one unicast copy to each other
   gateway that has members of that group, excluding the sender.
-- **Member** — a pod, a process on a VM, or an appliance on a LAN.
+- **Member** — an unmodified multicast process in a pod, on a VM, or
+  an appliance on a LAN.
 
-Cilium carries unicast from a pod to the gateway on its node. It is
-not in the multicast path.
+Cilium carries plain unicast UDP between a pod's sidecar and the
+cluster reflector. It is not in the multicast path.
 
 Why this shape
 --------------
 
-A full mesh of every pod does not scale and is unnecessary. Most
-copies are local: a node only duplicates for pods on that node, a LAN
-gateway only transmits once onto that LAN. The reflector's fan-out
-scales with the number of other gateways that joined, not the number
-of pods.
+Every cloud worker — AKS pod, Azure Linux VM, or Azure Windows VM —
+runs the exact same **cloud** mode against its own local loopback
+interface. Applications stay unmodified. There is no Kubernetes
+DaemonSet, no ``hostNetwork``, no custom eBPF hooks on pod veths, and
+no Cilium multicast dependency. A LAN gateway still transmits once
+onto its off-site VLAN. The reflector's fan-out scales with the number
+of other interested gateways (pods, VMs, and LAN gateways).
 
 Transit Gateway multicast is not used. It cannot reach off-site
 networks, it does not cover Azure, and a normal pod interface is not
@@ -47,34 +52,34 @@ Components
 Gateway modes
 -------------
 
-One binary. The mode is set on the host. A host runs one mode.
-
-**node**
-   The AKS case. DaemonSet on every node. Pods send and receive
-   unicast UDP. Cilium routes that. The gateway on the node speaks
-   unicast to the reflector for anything that must leave the node.
-   The node NIC is not a multicast interface.
+One binary. The mode is set on the worker. A worker runs one mode.
 
 **cloud**
-   An Azure VM that is not a Kubernetes node. The Azure NIC is never
-   the multicast interface. Processes join and send on ``lo``. The
-   gateway reads ``lo`` and unicasts toward the reflector on the NIC.
-   A dummy interface is not a substitute. Its driver clears
-   ``IFF_MULTICAST`` and discards transmits, so local sockets never
-   see the packet.
+   The standard cloud worker mode for AKS pods (sidecar), Azure Linux
+   VMs, and Azure Windows VMs. The cloud NIC is never the multicast
+   interface. On Linux (AKS pods and Linux VMs), processes join and
+   send ``239.x.x.x`` on ``lo``; a dummy interface is not a substitute
+   because its driver clears ``IFF_MULTICAST`` and discards transmits.
+   On Windows VMs, processes join and send ``239.x.x.x`` on the
+   Microsoft KM-TEST Loopback Adapter (``mcast_addr``). The gateway
+   reads local multicast and unicasts framed datagrams to the reflector.
 
 **lan**
-   Only the Linux host on an off-site appliance LAN. Data interface
-   is that LAN NIC. The gateway joins ``239.x.x.x`` there and
+   Only the Linux (or Windows) host on an off-site appliance LAN. Data
+   interface is that LAN NIC. The gateway joins ``239.x.x.x`` there and
    transmits one multicast datagram per payload from a separate TX
    socket with ``IP_MULTICAST_LOOP=0`` (and source-port filtering on
    RX as a second check) so it never re-forwards its own writes. The
    path to Azure is unicast. One lan gateway per LAN. A second one
    loops the group.
 
-An AKS node runs **node**. An Azure VM runs **cloud**. Do not run
-both modes on one host. Pods do not use ``lo`` when they can send
-unicast to the node gateway. Prefer that.
+**node** *(optional)*
+   Optional unicast aggregator for applications that speak unicast UDP
+   and ``GPM1`` ``JOIN``/``LEAVE`` directly instead of ``239.x.x.x``.
+   Not required when pods use the **cloud** sidecar.
+
+AKS pods and Azure VMs run **cloud**. The off-site host runs **lan**.
+Do not run two modes on one host or pod.
 
 Reflector
 ---------
@@ -127,12 +132,16 @@ address. Do not spoof the original sender. Cloud anti-spoof and
 sender read it from the payload, not from the IP header. The member
 UDP payload itself is not rewritten.
 
-AKS pods run against the **node** gateway using unicast UDP; they do
-not share the host's ``lo``. If a legacy binary inside a pod must
-call ``sendto(239)``, a sidecar inside that pod's own network
-namespace sets up ``239.0.0.0/8 dev lo`` in the pod namespace and
-bridges that pod's ``lo`` to the node gateway via unicast. The
-sidecar is not a second fan-out.
+On Azure Windows VMs, the same flow runs on the Microsoft KM-TEST
+Loopback Adapter (``mcast_addr``, e.g. ``198.18.0.1``) with a
+persistent ``239.0.0.0/8`` route and a Windows Firewall outbound block
+for ``239.0.0.0/8`` on the Azure NIC.
+
+AKS pods use the exact same **cloud** flow inside each pod's own
+network namespace: an ``initContainer`` (with ``NET_ADMIN``) enables
+multicast on pod ``lo`` and routes ``239.0.0.0/8 dev lo``, and the
+``group-plane`` sidecar bridges pod ``lo`` directly to the cluster
+reflector via Cilium unicast. No DaemonSet and no ``hostNetwork``.
 
 Off-site appliance
 ------------------
@@ -220,40 +229,39 @@ Data path
 Pod on cluster A sends
 ----------------------
 
-1. Pod sends one unicast UDP datagram to the node gateway
-   (``hostPort`` on the node, or the pod's unicast to the node IP).
-   Payload is the application payload. Destination port selects the
-   group.
-2. The node gateway delivers one unicast copy to every other local
-   pod that joined that group.
-3. The node gateway sends one unicast copy to the active reflector.
-4. The reflector sends one unicast copy to every other gateway that
-   has members, and only to gateways of cluster A.
-5. A **cloud** gateway writes the payload as multicast on ``lo``.
-   Local processes receive it. The cloud NIC is not used for that
-   write.
-6. The off-site **lan** gateway, if it has members, writes the
-   payload once as ``239.x.x.x`` on the appliance LAN.
-7. A **node** gateway writes one unicast copy to each local member
-   pod.
+1. Unmodified app container sends ``239.x.x.x`` on pod ``lo``.
+2. The pod's **cloud** sidecar reads ``lo``, frames the payload
+   (``GPD1``), and sends one unicast copy over Cilium to the active
+   reflector.
+3. The reflector sends one unicast copy to every other gateway that
+   has members, and only to gateways of cluster A (excluding the
+   sending pod's gateway id).
+4. Receiving **cloud** gateways (other AKS pod sidecars, Azure Linux
+   VMs on ``lo``, Azure Windows VMs on KM-TEST loopback) strip the
+   header and write the raw payload as ``239.x.x.x`` locally.
+5. The off-site **lan** gateway, if it has members, strips the header
+   and writes the raw payload once as ``239.x.x.x`` on the appliance
+   LAN.
 
 Off-site appliance sends
 ------------------------
 
 1. Appliance transmits ``239.x.x.x`` on its LAN.
 2. The **lan** gateway on that LAN receives it (it has joined).
-3. Steps 3–7 above. Pods and cloud VMs in cluster A receive the
-   payload. Cluster B's reflector is a different process and does
-   not get the packet.
+3. Steps 3–5 above. AKS pods and Azure VMs in cluster A receive the
+   payload on their local loopback. Cluster B's reflector is a
+   different process and does not get the packet.
 
 Azure VM sends
 --------------
 
-1. The process transmits on ``lo`` only.
-2. The cloud gateway on that VM reads ``lo`` and unicasts to the
+1. The process transmits on ``lo`` (Linux) or KM-TEST loopback
+   (Windows) only.
+2. The **cloud** gateway on that VM reads it and unicasts to the
    reflector over the Azure NIC.
-3. Same fan-out. AKS pods receive unicast from their node gateway.
-   Another Azure VM receives ``239`` on its own ``lo``.
+3. Same fan-out. Other AKS pods receive ``239`` on their pod ``lo``
+   via their sidecar; other Azure VMs receive ``239`` on their own
+   loopback; the off-site LAN receives ``239`` on its VLAN.
 
 Return traffic is the same path in reverse. There is no second
 protocol.
@@ -292,20 +300,26 @@ Isolation
 Kubernetes
 ==========
 
-DaemonSet, one gateway pod per AKS node, ``hostNetwork: true`` so it
-can send unicast on the node NIC. It does not own a multicast NIC.
+Sidecar pattern, no DaemonSet, no ``hostNetwork`` (see
+``deploy/k8s/pod-sidecar.yaml``). Each multicast pod includes:
 
-Pod-to-gateway traffic uses the node IP and a fixed port. Cilium
-network policy allows that port from pods in the cluster and denies
-it from other namespaces if required. No Cilium multicast setting.
+- An ``initContainer`` (``NET_ADMIN``) that runs
+  ``ip link set lo multicast on`` and
+  ``ip route replace 239.0.0.0/8 dev lo`` inside the pod namespace.
+- A ``group-plane`` sidecar in **cloud** mode deriving its unique
+  ``gateway_id`` from ``status.podIP`` and speaking unicast UDP (ports
+  ``7000``/``7001``) over Cilium to the cluster reflector VM.
 
-AKS nodes run mode **node**. Azure VMs run mode **cloud**. The
+Cilium carries plain pod unicast only. No Cilium multicast setting and
+no custom eBPF hooks on pod veths.
+
+AKS pods and Azure VMs (Linux and Windows) all run mode **cloud**. The
 off-site host runs mode **lan**. They meet at the Azure reflector.
 
-The reflector is an Azure VM in the same region as the AKS cluster.
-It must be reachable by unicast from every gateway of that cluster,
-including the off-site lan gateway. It must not be reachable as a
-reflector by any other cluster.
+The reflector is an Azure Linux VM in the same region as the AKS
+cluster. It must be reachable by unicast from every gateway of that
+cluster, including the off-site lan gateway. It must not be reachable
+as a reflector by any other cluster.
 
 Off-site LAN
 ============
@@ -353,8 +367,9 @@ Build order
    group on ``lo``.
 3. Add the reflector VM. Three gateways. One input produces one
    unicast to each other gateway, not one per process.
-4. AKS DaemonSet, mode **node**. A pod sends unicast to the node
-   gateway. The Azure VM receives it. Cilium multicast stays off.
+4. AKS pod sidecar, mode **cloud** (``deploy/k8s/pod-sidecar.yaml``).
+   An unmodified pod app sends ``239`` on pod ``lo`` to its sidecar.
+   The Azure VM receives it. Cilium multicast stays off.
 5. Off-site LAN. Appliance unchanged. Lan gateway joins. The pod
    receives the payload via the reflector. A capture on ExpressRoute
    or the VPN shows unicast.

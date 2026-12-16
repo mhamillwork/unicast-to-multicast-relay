@@ -1,0 +1,97 @@
+# AKS Pod Sidecar Deployment (role = cloud, no DaemonSet, no hostNetwork)
+#
+# Every multicast pod uses the exact same cloud-mode model as an Azure VM:
+#   1. initContainer (NET_ADMIN) enables multicast on the pod's lo and routes
+#      239.0.0.0/8 to lo.
+#   2. group-plane sidecar runs in cloud mode on that shared pod lo and talks
+#      unicast UDP over Cilium to the cluster reflector VM.
+#   3. The application container stays unmodified and uses normal 239.x.x.x
+#      multicast sockets. Cilium multicast stays OFF.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: group-plane-sidecar-template
+  namespace: group-plane
+data:
+  cloud.conf.tmpl: |
+    role = cloud
+    cluster_id = 1001
+    gateway_id = __GATEWAY_ID__
+    bind_addr = 0.0.0.0
+    data_port = 7000
+    ctrl_port = 7001
+    reflector_active = 10.10.0.10:7000:7001
+    reflector_standby = 10.10.0.11:7000:7001
+    max_payload = 1350
+    hb_interval_ms = 1000
+    hb_miss_limit = 3
+    log_level = info
+    group = feed-a 5000 239.1.1.10
+    group = feed-b 5001 239.1.1.11
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcast-workload
+  namespace: group-plane
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mcast-workload
+  template:
+    metadata:
+      labels:
+        app: mcast-workload
+    spec:
+      initContainers:
+        - name: mcast-lo-setup
+          image: ghcr.io/example/group-plane:1.0.0
+          securityContext:
+            capabilities:
+              add:
+                - NET_ADMIN
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              ip link set lo multicast on
+              ip route replace 239.0.0.0/8 dev lo
+      containers:
+        - name: group-plane
+          image: ghcr.io/example/group-plane:1.0.0
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              # Derive a unique nonzero 32-bit gateway_id from the IPv4 pod IP.
+              IFS=. read -r a b c d <<EOF
+              $POD_IP
+              EOF
+              GW_ID=$(( a * 16777216 + b * 65536 + c * 256 + d ))
+              sed "s/__GATEWAY_ID__/${GW_ID}/g" /etc/group-plane/cloud.conf.tmpl > /tmp/cloud.conf
+              exec /usr/local/bin/group-plane -c /tmp/cloud.conf
+          volumeMounts:
+            - name: gp-config
+              mountPath: /etc/group-plane
+              readOnly: true
+        - name: app
+          # Replace with your unmodified 239.x.x.x multicast application image.
+          image: ghcr.io/example/group-plane:1.0.0
+          command:
+            - /usr/local/bin/gpctl
+            - mcast-recv
+            - "127.0.0.1"
+            - "239.1.1.10"
+            - "5000"
+            - "0"
+            - "0"
+      volumes:
+        - name: gp-config
+          configMap:
+            name: group-plane-sidecar-template
