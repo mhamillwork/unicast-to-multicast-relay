@@ -51,6 +51,17 @@ static void test_valid_configs(void)
 	assert(cfg.group_count == 1);
 	assert(cfg.static_member_count == 1);
 
+	write_tmp(p,
+		  "role = cloud\n"
+		  "cluster_id = 1001\n"
+		  "gateway_id = 251\n"
+		  "mcast_addr = 198.18.0.1\n"
+		  "reflector_active = 10.10.0.10:7000:7001\n"
+		  "group = feed-a 5000 239.1.1.10\n");
+	assert(gp_config_load(p, &cfg) == 0);
+	assert(cfg.role == GP_ROLE_CLOUD);
+	assert(cfg.has_mcast_addr);
+
 	unlink(p);
 }
 

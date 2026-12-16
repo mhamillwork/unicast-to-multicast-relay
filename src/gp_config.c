@@ -1,5 +1,11 @@
 /* SPDX-License-Identifier: MIT */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
+#endif
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -30,14 +36,14 @@ static char *trim(char *s)
 static int parse_u32(const char *s, uint32_t *out)
 {
 	char *end = NULL;
-	unsigned long val;
+	unsigned long long val;
 
 	if (!s || *s == '\0' || *s == '-')
 		return -1;
 
 	errno = 0;
-	val = strtoul(s, &end, 10);
-	if (errno != 0 || !end || *end != '\0' || val > 0xffffffffUL)
+	val = strtoull(s, &end, 10);
+	if (errno != 0 || !end || *end != '\0' || val > 0xffffffffULL)
 		return -1;
 
 	*out = (uint32_t)val;
@@ -267,6 +273,12 @@ int gp_config_load(const char *path, struct gp_config *cfg)
 			if (strlen(val) >= sizeof(cfg->lan_iface))
 				goto err_val;
 			strcpy(cfg->lan_iface, val);
+		} else if (strcmp(key, "mcast_addr") == 0) {
+			if (inet_pton(AF_INET, val, &cfg->mcast_addr) != 1)
+				goto err_val;
+			if (gp_is_multicast_ipv4(cfg->mcast_addr))
+				goto err_val;
+			cfg->has_mcast_addr = true;
 		} else if (strcmp(key, "lan_ttl") == 0) {
 			uint32_t ttl;
 
@@ -375,12 +387,13 @@ int gp_config_validate(const struct gp_config *cfg)
 		gp_err("config: at least one 'group' is required");
 		return -EINVAL;
 	}
-	if (cfg->role == GP_ROLE_LAN && cfg->lan_iface[0] == '\0') {
-		gp_err("config: 'lan_iface' is required for lan role");
+	if (cfg->role == GP_ROLE_LAN &&
+	    cfg->lan_iface[0] == '\0' && !cfg->has_mcast_addr) {
+		gp_err("config: 'lan_iface' (Linux) or 'mcast_addr' (Windows) is required for lan role");
 		return -EINVAL;
 	}
 	if (cfg->role == GP_ROLE_CLOUD && cfg->lan_iface[0] != '\0') {
-		gp_err("config: 'lan_iface' must not be set in cloud mode (cloud always uses lo)");
+		gp_err("config: 'lan_iface' must not be set in cloud mode (use lo on Linux or mcast_addr on Windows)");
 		return -EINVAL;
 	}
 

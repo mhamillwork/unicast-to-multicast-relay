@@ -1,14 +1,24 @@
 /* SPDX-License-Identifier: MIT */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#define GP_CLOSE(s) closesocket(s)
+#else
 #include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#define GP_CLOSE(s) close(s)
+#endif
+
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "gp_net.h"
 #include "gp_proto.h"
@@ -43,12 +53,35 @@ static int parse_u16(const char *s, uint16_t *out)
 	return 0;
 }
 
+static int poll_readable(gp_sock_t sock, int timeout_ms)
+{
+#ifdef _WIN32
+	WSAPOLLFD pfd;
+
+	pfd.fd = sock;
+	pfd.events = POLLRDNORM;
+	pfd.revents = 0;
+	if (WSAPoll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLRDNORM))
+		return 1;
+	return 0;
+#else
+	struct pollfd pfd;
+
+	pfd.fd = sock;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLIN))
+		return 1;
+	return 0;
+#endif
+}
+
 static int cmd_pod_send(int argc, char **argv)
 {
 	struct sockaddr_in dst;
 	uint16_t port;
-	int fd;
-	ssize_t n;
+	gp_sock_t fd;
+	int n;
 
 	if (argc != 5)
 		return -1;
@@ -61,14 +94,14 @@ static int cmd_pod_send(int argc, char **argv)
 	dst.sin_port = htons(port);
 
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (fd < 0) {
+	if (fd == GP_INVALID_SOCK) {
 		perror("socket");
 		return -1;
 	}
 
-	n = sendto(fd, argv[4], strlen(argv[4]), 0,
-		   (struct sockaddr *)&dst, sizeof(dst));
-	close(fd);
+	n = (int)sendto(fd, argv[4], (int)strlen(argv[4]), 0,
+			(struct sockaddr *)&dst, sizeof(dst));
+	GP_CLOSE(fd);
 	if (n < 0) {
 		perror("sendto");
 		return -1;
@@ -76,7 +109,7 @@ static int cmd_pod_send(int argc, char **argv)
 	return 0;
 }
 
-static void send_mem_ctrl(int fd, const struct sockaddr_in *ctrl_dst,
+static void send_mem_ctrl(gp_sock_t fd, const struct sockaddr_in *ctrl_dst,
 			  uint8_t type, uint16_t group_port,
 			  uint16_t listen_port)
 {
@@ -87,7 +120,7 @@ static void send_mem_ctrl(int fd, const struct sockaddr_in *ctrl_dst,
 	msg.group_port = group_port;
 	msg.member_port = listen_port;
 	if (gp_encode_mem(buf, sizeof(buf), &msg) > 0)
-		(void)sendto(fd, buf, sizeof(buf), 0,
+		(void)sendto(fd, (const char *)buf, (int)sizeof(buf), 0,
 			     (const struct sockaddr *)ctrl_dst,
 			     sizeof(*ctrl_dst));
 }
@@ -101,8 +134,8 @@ static int cmd_pod_recv(int argc, char **argv)
 	uint16_t listen_port;
 	int want_count = 1;
 	int timeout_ms = 5000;
-	int rx_fd = -1;
-	int ctrl_fd = -1;
+	gp_sock_t rx_fd = GP_INVALID_SOCK;
+	gp_sock_t ctrl_fd = GP_INVALID_SOCK;
 	int got = 0;
 	int one = 1;
 	uint64_t start_ms;
@@ -129,12 +162,13 @@ static int cmd_pod_recv(int argc, char **argv)
 
 	rx_fd = socket(AF_INET, SOCK_DGRAM, 0);
 	ctrl_fd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (rx_fd < 0 || ctrl_fd < 0) {
+	if (rx_fd == GP_INVALID_SOCK || ctrl_fd == GP_INVALID_SOCK) {
 		perror("socket");
 		goto err;
 	}
 
-	setsockopt(rx_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	setsockopt(rx_fd, SOL_SOCKET, SO_REUSEADDR,
+		   (const char *)&one, sizeof(one));
 	memset(&bind_sa, 0, sizeof(bind_sa));
 	bind_sa.sin_family = AF_INET;
 	bind_sa.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -149,10 +183,8 @@ static int cmd_pod_recv(int argc, char **argv)
 	last_join_ms = start_ms;
 
 	while (!stop_flag && (want_count == 0 || got < want_count)) {
-		struct pollfd pfd;
 		uint64_t now = gp_now_ms();
 		int rem = timeout_ms;
-		int pr;
 
 		if (timeout_ms > 0) {
 			if ((int)(now - start_ms) >= timeout_ms)
@@ -162,14 +194,10 @@ static int cmd_pod_recv(int argc, char **argv)
 		if (rem > 500 || rem <= 0)
 			rem = 500;
 
-		pfd.fd = rx_fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
-
-		pr = poll(&pfd, 1, rem);
-		if (pr > 0 && (pfd.revents & POLLIN)) {
-			ssize_t n = recvfrom(rx_fd, buf, sizeof(buf) - 1, 0,
-					     NULL, NULL);
+		if (poll_readable(rx_fd, rem) > 0) {
+			int n = (int)recvfrom(rx_fd, (char *)buf,
+					      (int)sizeof(buf) - 1, 0,
+					      NULL, NULL);
 			if (n >= 0) {
 				buf[n] = '\0';
 				printf("%s\n", (char *)buf);
@@ -188,15 +216,15 @@ static int cmd_pod_recv(int argc, char **argv)
 
 	send_mem_ctrl(ctrl_fd, &ctrl_dst, GP_MEM_LEAVE, group_port,
 		      listen_port);
-	close(ctrl_fd);
-	close(rx_fd);
+	GP_CLOSE(ctrl_fd);
+	GP_CLOSE(rx_fd);
 	return (want_count > 0 && got < want_count) ? 1 : 0;
 
 err:
-	if (ctrl_fd >= 0)
-		close(ctrl_fd);
-	if (rx_fd >= 0)
-		close(rx_fd);
+	if (ctrl_fd != GP_INVALID_SOCK)
+		GP_CLOSE(ctrl_fd);
+	if (rx_fd != GP_INVALID_SOCK)
+		GP_CLOSE(rx_fd);
 	return -1;
 }
 
@@ -205,9 +233,13 @@ static int cmd_mcast_send(int argc, char **argv)
 	struct in_addr if_ip;
 	struct sockaddr_in dst;
 	uint16_t port;
+#ifdef _WIN32
+	DWORD ttl = 1;
+#else
 	unsigned char ttl = 1;
-	int fd;
-	ssize_t n;
+#endif
+	gp_sock_t fd;
+	int n;
 
 	if (argc != 6)
 		return -1;
@@ -222,22 +254,22 @@ static int cmd_mcast_send(int argc, char **argv)
 	dst.sin_port = htons(port);
 
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (fd < 0) {
+	if (fd == GP_INVALID_SOCK) {
 		perror("socket");
 		return -1;
 	}
 	if (setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF,
-		       &if_ip, sizeof(if_ip)) < 0 ||
+		       (const char *)&if_ip, sizeof(if_ip)) < 0 ||
 	    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL,
-		       &ttl, sizeof(ttl)) < 0) {
+		       (const char *)&ttl, sizeof(ttl)) < 0) {
 		perror("setsockopt");
-		close(fd);
+		GP_CLOSE(fd);
 		return -1;
 	}
 
-	n = sendto(fd, argv[5], strlen(argv[5]), 0,
-		   (struct sockaddr *)&dst, sizeof(dst));
-	close(fd);
+	n = (int)sendto(fd, argv[5], (int)strlen(argv[5]), 0,
+			(struct sockaddr *)&dst, sizeof(dst));
+	GP_CLOSE(fd);
 	if (n < 0) {
 		perror("sendto");
 		return -1;
@@ -255,7 +287,7 @@ static int cmd_mcast_recv(int argc, char **argv)
 	int want_count = 1;
 	int timeout_ms = 5000;
 	int one = 1;
-	int fd;
+	gp_sock_t fd;
 	int got = 0;
 	uint64_t start_ms;
 	uint8_t buf[65535];
@@ -272,19 +304,32 @@ static int cmd_mcast_recv(int argc, char **argv)
 		timeout_ms = atoi(argv[6]);
 
 	fd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (fd < 0) {
+	if (fd == GP_INVALID_SOCK) {
 		perror("socket");
 		return -1;
 	}
 
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR,
+		   (const char *)&one, sizeof(one));
+#ifdef _WIN32
+	{
+		DWORD mc_loop = 1;
+
+		setsockopt(fd, IPPROTO_IP, IP_MULTICAST_LOOP,
+			   (const char *)&mc_loop, sizeof(mc_loop));
+	}
+#endif
 	memset(&bind_sa, 0, sizeof(bind_sa));
 	bind_sa.sin_family = AF_INET;
+#ifdef _WIN32
+	bind_sa.sin_addr.s_addr = htonl(INADDR_ANY);
+#else
 	bind_sa.sin_addr = grp_ip;
+#endif
 	bind_sa.sin_port = htons(port);
 	if (bind(fd, (struct sockaddr *)&bind_sa, sizeof(bind_sa)) < 0) {
 		perror("bind");
-		close(fd);
+		GP_CLOSE(fd);
 		return -1;
 	}
 
@@ -292,32 +337,27 @@ static int cmd_mcast_recv(int argc, char **argv)
 	mreq.imr_multiaddr = grp_ip;
 	mreq.imr_interface = if_ip;
 	if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP,
-		       &mreq, sizeof(mreq)) < 0) {
+		       (const char *)&mreq, sizeof(mreq)) < 0) {
 		perror("IP_ADD_MEMBERSHIP");
-		close(fd);
+		GP_CLOSE(fd);
 		return -1;
 	}
 
 	start_ms = gp_now_ms();
 	while (!stop_flag && (want_count == 0 || got < want_count)) {
-		struct pollfd pfd;
 		uint64_t now = gp_now_ms();
 		int rem = timeout_ms;
-		int pr;
 
 		if (timeout_ms > 0) {
 			if ((int)(now - start_ms) >= timeout_ms)
 				break;
 			rem = timeout_ms - (int)(now - start_ms);
 		}
-		pfd.fd = fd;
-		pfd.events = POLLIN;
-		pfd.revents = 0;
 
-		pr = poll(&pfd, 1, rem > 0 ? rem : 500);
-		if (pr > 0 && (pfd.revents & POLLIN)) {
-			ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0,
-					     NULL, NULL);
+		if (poll_readable(fd, rem > 0 ? rem : 500) > 0) {
+			int n = (int)recvfrom(fd, (char *)buf,
+					      (int)sizeof(buf) - 1, 0,
+					      NULL, NULL);
 			if (n >= 0) {
 				buf[n] = '\0';
 				printf("%s\n", (char *)buf);
@@ -327,7 +367,7 @@ static int cmd_mcast_recv(int argc, char **argv)
 		}
 	}
 
-	close(fd);
+	GP_CLOSE(fd);
 	return (want_count > 0 && got < want_count) ? 1 : 0;
 }
 
@@ -343,6 +383,9 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 
+	if (gp_net_init() < 0)
+		return EXIT_FAILURE;
+
 	if (strcmp(argv[1], "pod-send") == 0) {
 		rc = cmd_pod_send(argc, argv);
 	} else if (strcmp(argv[1], "pod-recv") == 0) {
@@ -353,10 +396,13 @@ int main(int argc, char **argv)
 		rc = cmd_mcast_recv(argc, argv);
 	} else {
 		usage(argv[0]);
+		gp_net_cleanup();
 		return EXIT_FAILURE;
 	}
 
 	if (rc < 0)
 		usage(argv[0]);
+
+	gp_net_cleanup();
 	return (rc == 0) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

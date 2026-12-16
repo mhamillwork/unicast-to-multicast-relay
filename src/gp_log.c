@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: MIT */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -54,20 +59,35 @@ int gp_log_parse_level(const char *str, enum gp_log_level *out)
 
 void gp_log_msg(enum gp_log_level level, const char *fmt, ...)
 {
-	struct timespec ts;
-	struct tm tm_buf;
-	char time_buf[32];
 	va_list ap;
 
 	if (level > current_level)
 		return;
 
-	clock_gettime(CLOCK_REALTIME, &ts);
-	gmtime_r(&ts.tv_sec, &tm_buf);
-	strftime(time_buf, sizeof(time_buf), "%Y-%m-%dT%H:%M:%S", &tm_buf);
+#ifdef _WIN32
+	{
+		SYSTEMTIME st;
 
-	fprintf(stderr, "%s.%03ldZ [%s] ", time_buf, ts.tv_nsec / 1000000L,
-		level_str(level));
+		GetSystemTime(&st);
+		fprintf(stderr, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ [%s] ",
+			st.wYear, st.wMonth, st.wDay,
+			st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+			level_str(level));
+	}
+#else
+	{
+		struct timespec ts;
+		struct tm tm_buf;
+		char time_buf[32];
+
+		clock_gettime(CLOCK_REALTIME, &ts);
+		gmtime_r(&ts.tv_sec, &tm_buf);
+		strftime(time_buf, sizeof(time_buf), "%Y-%m-%dT%H:%M:%S",
+			 &tm_buf);
+		fprintf(stderr, "%s.%03ldZ [%s] ", time_buf,
+			ts.tv_nsec / 1000000L, level_str(level));
+	}
+#endif
 
 	va_start(ap, fmt);
 	vfprintf(stderr, fmt, ap);

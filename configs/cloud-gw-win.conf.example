@@ -1,0 +1,25 @@
+# Cluster A — Azure Windows VM Cloud Gateway
+# Local Windows apps send/receive 239.x.x.x on the Microsoft KM-TEST Loopback
+# Adapter (198.18.0.1). Run deploy/windows/azure-vm-mcast-setup.ps1 first.
+
+role = cloud
+cluster_id = 1001
+gateway_id = 251
+
+bind_addr = 0.0.0.0
+data_port = 7000
+ctrl_port = 7001
+
+# Local IP of the Microsoft KM-TEST Loopback Adapter
+mcast_addr = 198.18.0.1
+
+reflector_active = 10.10.0.10:7000:7001
+reflector_standby = 10.10.0.11:7000:7001
+
+max_payload = 1350
+hb_interval_ms = 1000
+hb_miss_limit = 3
+log_level = info
+
+group = feed-a 5000 239.1.1.10
+group = feed-b 5001 239.1.1.11

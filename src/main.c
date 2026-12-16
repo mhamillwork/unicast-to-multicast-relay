@@ -1,7 +1,14 @@
 /* SPDX-License-Identifier: MIT */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <windows.h>
+#endif
+
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
+#include <string.h>
 
 #include "gp_config.h"
 #include "gp_log.h"
@@ -12,43 +19,110 @@
 static void usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s -c <config_file> [-t] [-v] [-h]\n"
-		"\n"
+		"Usage: %s -c <config_file> [-t] [-v] [-h]"
+#ifdef _WIN32
+		" [--service]"
+#endif
+		"\n\n"
 		"Options:\n"
 		"  -c <path>   Path to configuration file (required)\n"
 		"  -t          Validate configuration and exit\n"
 		"  -v          Print version and exit\n"
 		"  -h          Print this help and exit\n"
+#ifdef _WIN32
+		"  --service   Run under Windows Service Control Manager\n"
+#else
 		"\n"
 		"Signals:\n"
 		"  SIGINT/SIGTERM  Graceful shutdown with counter summary\n"
-		"  SIGUSR1         Log current packet/drop counters\n",
-		prog);
+		"  SIGUSR1         Log current packet/drop counters\n"
+#endif
+		, prog);
 }
+
+#ifdef _WIN32
+static struct gp_config svc_cfg;
+static SERVICE_STATUS svc_status;
+static SERVICE_STATUS_HANDLE svc_handle;
+
+static void svc_set_state(DWORD state, DWORD exit_code)
+{
+	svc_status.dwCurrentState = state;
+	svc_status.dwWin32ExitCode = exit_code;
+	svc_status.dwControlsAccepted = (state == SERVICE_RUNNING) ?
+		(SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN) : 0;
+	SetServiceStatus(svc_handle, &svc_status);
+}
+
+static void WINAPI svc_ctrl_handler(DWORD ctrl)
+{
+	switch (ctrl) {
+	case SERVICE_CONTROL_STOP:
+	case SERVICE_CONTROL_SHUTDOWN:
+		svc_set_state(SERVICE_STOP_PENDING, NO_ERROR);
+		gp_win_request_stop();
+		break;
+	default:
+		break;
+	}
+}
+
+static void WINAPI svc_main(DWORD argc, LPSTR *argv)
+{
+	int ret;
+
+	(void)argc;
+	(void)argv;
+
+	svc_handle = RegisterServiceCtrlHandlerA("GroupPlane",
+						 svc_ctrl_handler);
+	if (!svc_handle)
+		return;
+
+	memset(&svc_status, 0, sizeof(svc_status));
+	svc_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+	svc_set_state(SERVICE_START_PENDING, NO_ERROR);
+	svc_set_state(SERVICE_RUNNING, NO_ERROR);
+
+	ret = gp_run_gateway(&svc_cfg);
+	svc_set_state(SERVICE_STOPPED, (ret == 0) ? NO_ERROR : ERROR_GEN_FAILURE);
+}
+#endif
 
 int main(int argc, char **argv)
 {
 	struct gp_config cfg;
 	const char *cfg_path = NULL;
 	bool check_only = false;
-	int opt;
+#ifdef _WIN32
+	bool run_service = false;
+#endif
+	int i;
 	int ret;
 
-	while ((opt = getopt(argc, argv, "c:tvh")) != -1) {
-		switch (opt) {
-		case 'c':
-			cfg_path = optarg;
-			break;
-		case 't':
+	for (i = 1; i < argc; i++) {
+		if (strcmp(argv[i], "-c") == 0) {
+			if (i + 1 >= argc) {
+				usage(argv[0]);
+				return EXIT_FAILURE;
+			}
+			cfg_path = argv[++i];
+		} else if (strcmp(argv[i], "-t") == 0) {
 			check_only = true;
-			break;
-		case 'v':
+		} else if (strcmp(argv[i], "-v") == 0) {
 			printf("group-plane %s\n", GP_VERSION);
 			return EXIT_SUCCESS;
-		case 'h':
+		} else if (strcmp(argv[i], "-h") == 0 ||
+			   strcmp(argv[i], "--help") == 0) {
 			usage(argv[0]);
 			return EXIT_SUCCESS;
-		default:
+#ifdef _WIN32
+		} else if (strcmp(argv[i], "--service") == 0) {
+			run_service = true;
+#endif
+		} else {
+			fprintf(stderr, "error: unknown argument '%s'\n",
+				argv[i]);
 			usage(argv[0]);
 			return EXIT_FAILURE;
 		}
@@ -60,9 +134,14 @@ int main(int argc, char **argv)
 		return EXIT_FAILURE;
 	}
 
-	ret = gp_config_load(cfg_path, &cfg);
-	if (ret < 0)
+	if (gp_net_init() < 0)
 		return EXIT_FAILURE;
+
+	ret = gp_config_load(cfg_path, &cfg);
+	if (ret < 0) {
+		gp_net_cleanup();
+		return EXIT_FAILURE;
+	}
 
 	gp_log_set_level(cfg.log_level);
 
@@ -70,13 +149,32 @@ int main(int argc, char **argv)
 		gp_info("config valid: role=%s cluster=%u groups=%zu",
 			gp_role_name(cfg.role), cfg.cluster_id,
 			cfg.group_count);
+		gp_net_cleanup();
 		return EXIT_SUCCESS;
 	}
+
+#ifdef _WIN32
+	if (run_service) {
+		static char svc_name[] = "GroupPlane";
+		SERVICE_TABLE_ENTRYA table[2];
+
+		svc_cfg = cfg;
+		table[0].lpServiceName = svc_name;
+		table[0].lpServiceProc = svc_main;
+		table[1].lpServiceName = NULL;
+		table[1].lpServiceProc = NULL;
+
+		ret = StartServiceCtrlDispatcherA(table) ? 0 : -1;
+		gp_net_cleanup();
+		return (ret == 0) ? EXIT_SUCCESS : EXIT_FAILURE;
+	}
+#endif
 
 	if (cfg.role == GP_ROLE_REFLECTOR)
 		ret = gp_run_reflector(&cfg);
 	else
 		ret = gp_run_gateway(&cfg);
 
+	gp_net_cleanup();
 	return (ret == 0) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

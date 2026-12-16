@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: MIT */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#else
 #include <arpa/inet.h>
+#endif
 #include <string.h>
 
 #include "gp_proto.h"

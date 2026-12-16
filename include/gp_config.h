@@ -2,8 +2,18 @@
 #ifndef GP_CONFIG_H
 #define GP_CONFIG_H
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#ifndef IFNAMSIZ
+#define IFNAMSIZ 16
+#endif
+#else
 #include <net/if.h>
 #include <netinet/in.h>
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -53,6 +63,8 @@ struct gp_config {
 	struct gp_reflector_ep	reflectors[2];	/* 0 = active, 1 = standby */
 
 	char			lan_iface[IFNAMSIZ];
+	bool			has_mcast_addr;
+	struct in_addr		mcast_addr;	/* Windows KM-TEST / LAN IP */
 	uint8_t			lan_ttl;
 
 	uint16_t		max_payload;

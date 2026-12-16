@@ -24,6 +24,8 @@ multicast LANs. Written in Linux C (GNU11, zero external libraries).
 
 ## Build
 
+### Linux
+
 Requirements: Linux (kernel >= 4.x), `gcc` (or `clang`), GNU `make`, glibc.
 No third-party libraries.
 
@@ -32,6 +34,20 @@ make all          # builds bin/group-plane and bin/gpctl
 make test         # runs unit tests + live Linux end-to-end integration tests
 make sanitize     # runs unit + E2E tests under ASan and UBSan
 sudo make install # installs binaries to /usr/local/bin
+```
+
+### Windows (Azure Windows VMs — `cloud` / `lan` / `node` gateway)
+
+Cross-compile from Linux with MinGW-w64 (`mingw-w64` package):
+
+```sh
+make windows      # builds bin/group-plane.exe and bin/gpctl.exe
+```
+
+Or build natively on Windows from an **x64 Native Tools Command Prompt** (MSVC):
+
+```bat
+deploy\windows\build-msvc.bat
 ```
 
 Validate any configuration file without starting sockets:
@@ -47,10 +63,11 @@ reflector pair.
 
 | Role | Where it runs | Config example | How it runs |
 | --- | --- | --- | --- |
-| `reflector` | Two Azure VMs per cluster (active + standby) | `configs/reflector.conf.example` | `systemd`: `group-plane -c /etc/group-plane/reflector.conf` |
+| `reflector` | Two Azure Linux VMs per cluster (active + standby) | `configs/reflector.conf.example` | `systemd`: `group-plane -c /etc/group-plane/reflector.conf` |
 | `node` | Every AKS node (DaemonSet, `hostNetwork: true`) | `configs/node-gw.conf.example` | `deploy/k8s/daemonset.yaml` (Cilium carries unicast only) |
-| `cloud` | Azure VM (non-K8s) with local `239` apps on `lo` | `configs/cloud-gw.conf.example` | Run `deploy/systemd/azure-vm-mcast-setup.sh eth0`, then `systemd` |
-| `lan` | Single Linux host on an off-site appliance VLAN | `configs/lan-gw.conf.example` | `systemd`; set `rp_filter=2` or `0` on `lan_iface` if multi-homed |
+| `cloud` (Linux) | Azure Linux VM (non-K8s) with local `239` apps on `lo` | `configs/cloud-gw.conf.example` | Run `deploy/systemd/azure-vm-mcast-setup.sh eth0`, then `systemd` |
+| `cloud` (Windows) | Azure Windows VM with local `239` apps on KM-TEST Loopback Adapter | `configs/cloud-gw-win.conf.example` | Run `deploy/windows/azure-vm-mcast-setup.ps1 -InstallService` (Windows Service) |
+| `lan` | Single Linux (or Windows) host on an off-site appliance VLAN | `configs/lan-gw.conf.example` | `systemd` (or Windows Service); set `rp_filter=2` or `0` on `lan_iface` if multi-homed |
 
 See `docs/operations.rst` for step-by-step setup commands, port tables,
 firewall/NSG rules, signal handling (`SIGUSR1` stats), and verification tests.

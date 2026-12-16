@@ -1,5 +1,7 @@
 build/
 build-san/
+build-win/
 bin/
 bin-san/
 *.o
+*.obj

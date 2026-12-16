@@ -46,6 +46,24 @@ Build the AKS container image
 
    docker build -f deploy/k8s/Dockerfile -t group-plane:1.0.0 .
 
+Build for Windows (Azure Windows VMs)
+-------------------------------------
+
+Cross-compile from Linux with ``mingw-w64``:
+
+::
+
+   make windows      # produces bin/group-plane.exe and bin/gpctl.exe
+
+Or build natively on Windows from an **x64 Native Tools Command Prompt**
+(MSVC):
+
+::
+
+   deploy\windows\build-msvc.bat
+
+Both link only standard Windows libraries (``ws2_32`` and ``advapi32``).
+
 Binaries
 ========
 
@@ -167,6 +185,42 @@ That script runs:
 **Verify:** ``sudo tcpdump -n -i eth0 net 239.0.0.0/8`` must show zero
 packets while local apps exchange traffic on ``lo``.
 
+3b. Cloud gateway (Azure Windows VM)
+------------------------------------
+
+**Where:** Any Azure Windows VM running applications that bind/send
+``239.x.x.x`` multicast sockets. Reflectors remain on Linux Azure VMs;
+the Windows binary implements the same ``GPD1``/``GPC1`` wire protocol.
+
+**Why KM-TEST Loopback Adapter instead of 127.0.0.1:** Windows apps
+joining on ``INADDR_ANY`` pick the default interface (the Azure NIC),
+not ``127.0.0.1``, and Winsock fails ``sendto(239)`` on ``127.0.0.1``
+with ``WSAENETUNREACH`` unless joined first. Assigning a dedicated
+``/32`` IP (e.g., ``198.18.0.1``) on the built-in **Microsoft KM-TEST
+Loopback Adapter** and routing ``239.0.0.0/8`` to it keeps all ``239``
+traffic local on the Windows VM.
+
+**Install and start (Admin PowerShell):**
+
+1. Copy ``bin\group-plane.exe`` and ``bin\gpctl.exe`` to
+   ``C:\Program Files\group-plane\``.
+2. Copy ``configs\cloud-gw-win.conf.example`` to
+   ``C:\ProgramData\group-plane\cloud.conf`` and set a unique
+   ``gateway_id``, ``cluster_id``, ``mcast_addr`` (default
+   ``198.18.0.1``), reflector IPs, and groups.
+3. Ensure the **Microsoft KM-TEST Loopback Adapter** is installed, then
+   run:
+
+::
+
+   .\deploy\windows\azure-vm-mcast-setup.ps1 -LoopbackIP 198.18.0.1 -InstallService
+
+That script assigns ``198.18.0.1/32`` to the loopback adapter, adds a
+persistent route for ``239.0.0.0/8``, adds a Windows Firewall outbound
+block rule for ``239.0.0.0/8`` on the Azure NIC, validates the config,
+and registers/starts ``GroupPlane`` as a native Windows Service
+(``--service``).
+
 4. LAN gateway (Off-site Linux host on appliance VLAN)
 ------------------------------------------------------
 
@@ -215,8 +269,11 @@ All configuration files use ``key = value`` syntax (``#`` comments):
   mode (default ``7002``)
 - ``reflector_active`` — ``<ip>`` or ``<ip>:<data_port>:<ctrl_port>``
 - ``reflector_standby`` — ``<ip>`` or ``<ip>:<data_port>:<ctrl_port>``
-- ``lan_iface`` — appliance LAN interface name (required for ``lan``,
+- ``lan_iface`` — appliance LAN interface name (Linux ``lan`` mode;
   forbidden for ``cloud``)
+- ``mcast_addr`` — local IPv4 address for multicast bind/join (Windows
+  ``cloud`` KM-TEST Loopback Adapter IP e.g. ``198.18.0.1``, or Windows
+  ``lan`` NIC IP)
 - ``lan_ttl`` — multicast IP TTL on ``lan_iface`` (default ``1``)
 - ``max_payload`` — max raw member UDP payload in bytes (default ``1350``
   for ExpressRoute non-fragmentation; max ``65000``)
@@ -236,6 +293,7 @@ Validate every shipped example config:
    ./bin/group-plane -t -c configs/reflector.conf.example
    ./bin/group-plane -t -c configs/node-gw.conf.example
    ./bin/group-plane -t -c configs/cloud-gw.conf.example
+   ./bin/group-plane -t -c configs/cloud-gw-win.conf.example
    ./bin/group-plane -t -c configs/lan-gw.conf.example
 
 Dump live counters on any running instance:

@@ -13,8 +13,15 @@ enum gp_log_level {
 
 void gp_log_set_level(enum gp_log_level level);
 int gp_log_parse_level(const char *str, enum gp_log_level *out);
+
+#if defined(__GNUC__) || defined(__clang__)
+#define GP_PRINTF_FMT(a, b) __attribute__((format(printf, a, b)))
+#else
+#define GP_PRINTF_FMT(a, b)
+#endif
+
 void gp_log_msg(enum gp_log_level level, const char *fmt, ...)
-	__attribute__((format(printf, 2, 3)));
+	GP_PRINTF_FMT(2, 3);
 
 #define gp_err(fmt, ...)   gp_log_msg(GP_LOG_ERROR, fmt, ##__VA_ARGS__)
 #define gp_warn(fmt, ...)  gp_log_msg(GP_LOG_WARN,  fmt, ##__VA_ARGS__)

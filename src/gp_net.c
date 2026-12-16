@@ -25,6 +25,15 @@ static void set_sock_bufs(int fd)
 		gp_debug("SO_SNDBUF=%d skipped: %s", sz, strerror(errno));
 }
 
+int gp_net_init(void)
+{
+	return 0;
+}
+
+void gp_net_cleanup(void)
+{
+}
+
 bool gp_is_multicast_ipv4(struct in_addr addr)
 {
 	uint32_t host = ntohl(addr.s_addr);

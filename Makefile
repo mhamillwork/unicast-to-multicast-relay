@@ -1,15 +1,23 @@
 # SPDX-License-Identifier: MIT
 
 CC	?= gcc
+WINCC	?= x86_64-w64-mingw32-gcc
 PREFIX	?= /usr/local
 BINDIR	:= bin
 OBJDIR	:= build
+WINOBJDIR := build-win
 
 CFLAGS	:= -std=gnu11 -O2 -g \
 	   -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
 	   -Wmissing-prototypes -Wformat=2 -Wundef -Wcast-qual \
 	   -D_GNU_SOURCE -Iinclude
 LDFLAGS	:=
+
+WINCFLAGS := -std=gnu11 -O2 \
+	     -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
+	     -Wmissing-prototypes -Wformat=2 -Wundef -Wcast-qual \
+	     -D_WIN32_WINNT=0x0600 -Iinclude
+WINLDFLAGS := -lws2_32 -ladvapi32
 
 CORE_SRCS := \
 	src/gp_log.c \
@@ -29,30 +37,60 @@ CTL_SRCS := \
 	src/gp_net.c \
 	src/gpctl.c
 
+WIN_DAEMON_SRCS := \
+	src/gp_log.c \
+	src/gp_proto.c \
+	src/gp_net_win32.c \
+	src/gp_config.c \
+	src/gp_gateway_win32.c \
+	src/main.c
+
+WIN_CTL_SRCS := \
+	src/gp_log.c \
+	src/gp_proto.c \
+	src/gp_net_win32.c \
+	src/gpctl.c
+
 DAEMON_OBJS := $(patsubst src/%.c,$(OBJDIR)/%.o,$(DAEMON_SRCS))
 CTL_OBJS    := $(patsubst src/%.c,$(OBJDIR)/%.o,$(CTL_SRCS))
 CORE_OBJS   := $(patsubst src/%.c,$(OBJDIR)/%.o,$(CORE_SRCS))
 
+WIN_DAEMON_OBJS := $(patsubst src/%.c,$(WINOBJDIR)/%.o,$(WIN_DAEMON_SRCS))
+WIN_CTL_OBJS    := $(patsubst src/%.c,$(WINOBJDIR)/%.o,$(WIN_CTL_SRCS))
+
 TARGET_DAEMON := $(BINDIR)/group-plane
 TARGET_CTL    := $(BINDIR)/gpctl
+TARGET_WIN_DAEMON := $(BINDIR)/group-plane.exe
+TARGET_WIN_CTL    := $(BINDIR)/gpctl.exe
 
 TEST_BINS := $(OBJDIR)/test_proto $(OBJDIR)/test_config
 
-.PHONY: all clean test test-unit test-e2e sanitize install uninstall
+.PHONY: all windows clean test test-unit test-e2e sanitize install uninstall
 
 all: $(TARGET_DAEMON) $(TARGET_CTL)
 
-$(BINDIR) $(OBJDIR):
+windows: $(TARGET_WIN_DAEMON) $(TARGET_WIN_CTL)
+
+$(BINDIR) $(OBJDIR) $(WINOBJDIR):
 	mkdir -p $@
 
 $(OBJDIR)/%.o: src/%.c | $(OBJDIR)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(WINOBJDIR)/%.o: src/%.c | $(WINOBJDIR)
+	$(WINCC) $(WINCFLAGS) -c -o $@ $<
 
 $(TARGET_DAEMON): $(DAEMON_OBJS) | $(BINDIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
 $(TARGET_CTL): $(CTL_OBJS) | $(BINDIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
+$(TARGET_WIN_DAEMON): $(WIN_DAEMON_OBJS) | $(BINDIR)
+	$(WINCC) $(WINCFLAGS) -o $@ $^ $(WINLDFLAGS)
+
+$(TARGET_WIN_CTL): $(WIN_CTL_OBJS) | $(BINDIR)
+	$(WINCC) $(WINCFLAGS) -o $@ $^ $(WINLDFLAGS)
 
 $(OBJDIR)/test_proto: tests/test_proto.c $(CORE_OBJS) | $(OBJDIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
@@ -88,4 +126,4 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/group-plane $(DESTDIR)$(PREFIX)/bin/gpctl
 
 clean:
-	rm -rf $(OBJDIR) $(BINDIR)
+	rm -rf $(OBJDIR) $(WINOBJDIR) $(BINDIR)
