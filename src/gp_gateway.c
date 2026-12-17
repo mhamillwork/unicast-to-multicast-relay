@@ -149,6 +149,9 @@ static void send_heartbeat(struct gateway_ctx *ctx)
 		   sizeof(ctx->ref_ctrl_addr[ctx->active_ref])) < 0) {
 		ctx->stats.tx_errors++;
 		gp_debug("heartbeat sendto failed: %s", strerror(errno));
+	} else {
+		gp_debug("hb sent: ref=%d seq=%u groups=%u",
+			 ctx->active_ref, msg.seq, msg.group_count);
 	}
 	ctx->hb_inflight = true;
 }
@@ -252,6 +255,7 @@ static void handle_igw_ctrl(struct gateway_ctx *ctx)
 
 		ctx->missed_acks = 0;
 		ctx->hb_inflight = false;
+		gp_debug("hb ack: ref=%d seq=%u", ctx->active_ref, msg.seq);
 	}
 }
 
@@ -329,6 +333,8 @@ static void handle_igw_data(struct gateway_ctx *ctx)
 		/* Isolation: reject packets from any other reflector address */
 		if (!is_configured_reflector_data(ctx, &src)) {
 			ctx->stats.bad_src_drops++;
+			gp_debug("drop igw data from unconfigured source port=%u",
+				 ntohs(src.sin_port));
 			continue;
 		}
 
@@ -337,14 +343,20 @@ static void handle_igw_data(struct gateway_ctx *ctx)
 
 		if (hdr.cluster_id != ctx->cfg->cluster_id) {
 			ctx->stats.bad_cluster_drops++;
+			gp_debug("drop igw data bad cluster=%u",
+				 hdr.cluster_id);
 			continue;
 		}
 		if (hdr.sender_id == ctx->cfg->gateway_id) {
 			ctx->stats.loop_drops++;
+			gp_trace("drop igw self-echo sender=%u group=%u",
+				 hdr.sender_id, hdr.group_port);
 			continue;
 		}
 		if (hdr.payload_len > ctx->cfg->max_payload) {
 			ctx->stats.oversize_drops++;
+			gp_debug("drop oversize igw payload=%u max=%u",
+				 hdr.payload_len, ctx->cfg->max_payload);
 			continue;
 		}
 
@@ -353,6 +365,8 @@ static void handle_igw_data(struct gateway_ctx *ctx)
 			continue;
 
 		ctx->stats.igw_rx_pkts++;
+		gp_trace("igw rx -> local: sender=%u group=%u len=%u",
+			 hdr.sender_id, hdr.group_port, hdr.payload_len);
 
 		if (ctx->cfg->role == GP_ROLE_NODE)
 			deliver_local_node(ctx, g, payload, hdr.payload_len,
@@ -414,15 +428,21 @@ static void handle_local_rx(struct gateway_ctx *ctx, struct gw_group_state *g)
 		    src.sin_addr.s_addr == ctx->mcast_iface_ip.s_addr &&
 		    ntohs(src.sin_port) == ctx->mcast_tx_port) {
 			ctx->stats.loop_drops++;
+			gp_trace("drop self-loop on group=%u tx_port=%u",
+				 g->cfg->port, ctx->mcast_tx_port);
 			continue;
 		}
 
 		if ((size_t)n > ctx->cfg->max_payload) {
 			ctx->stats.oversize_drops++;
+			gp_debug("drop oversize local payload=%zd max=%u",
+				 n, ctx->cfg->max_payload);
 			continue;
 		}
 
 		ctx->stats.local_rx_pkts++;
+		gp_trace("local rx -> ref[%d]: group=%u len=%zd",
+			 ctx->active_ref, g->cfg->port, n);
 
 		if (ctx->cfg->role == GP_ROLE_NODE)
 			deliver_local_node(ctx, g, ctx->rx_buf, (size_t)n,
@@ -750,10 +770,10 @@ int gp_run_gateway(const struct gp_config *cfg)
 	}
 
 	gp_info("gateway started: role=%s cluster=%u gw=%u igw_data_port=%u "
-		"groups=%zu max_payload=%u hb=%ums",
+		"groups=%zu max_payload=%u hb=%ums log_level=%s",
 		gp_role_name(cfg->role), cfg->cluster_id, cfg->gateway_id,
 		ctx.igw_data_port, ctx.group_count, cfg->max_payload,
-		cfg->hb_interval_ms);
+		cfg->hb_interval_ms, gp_log_level_name(gp_log_get_level()));
 
 	/* Immediate initial registration */
 	send_heartbeat(&ctx);
@@ -793,6 +813,13 @@ int gp_run_gateway(const struct gp_config *cfg)
 				       (ssize_t)sizeof(si)) {
 					if (si.ssi_signo == SIGUSR1) {
 						log_stats(&ctx);
+					} else if (si.ssi_signo == SIGUSR2) {
+						enum gp_log_level lvl;
+
+						lvl = gp_log_cycle_level();
+						gp_log_msg(lvl,
+							   "log level changed to %s",
+							   gp_log_level_name(lvl));
 					} else {
 						gp_info("signal %u received, stopping",
 							si.ssi_signo);

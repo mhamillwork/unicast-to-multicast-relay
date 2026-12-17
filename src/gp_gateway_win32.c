@@ -156,6 +156,9 @@ static void send_heartbeat(struct win_gw_ctx *ctx)
 		   (const struct sockaddr *)&ctx->ref_ctrl_addr[ctx->active_ref],
 		   sizeof(ctx->ref_ctrl_addr[ctx->active_ref])) == SOCKET_ERROR)
 		ctx->stats.tx_errors++;
+	else
+		gp_debug("hb sent: ref=%d seq=%u groups=%u",
+			 ctx->active_ref, msg.seq, msg.group_count);
 
 	ctx->hb_inflight = true;
 }
@@ -249,6 +252,7 @@ static void handle_igw_ctrl(struct win_gw_ctx *ctx)
 
 		ctx->missed_acks = 0;
 		ctx->hb_inflight = false;
+		gp_debug("hb ack: ref=%d seq=%u", ctx->active_ref, msg.seq);
 	}
 }
 
@@ -351,6 +355,8 @@ static void handle_igw_data(struct win_gw_ctx *ctx)
 			continue;
 
 		ctx->stats.igw_rx_pkts++;
+		gp_trace("igw rx -> local: sender=%u group=%u len=%u",
+			 hdr.sender_id, hdr.group_port, hdr.payload_len);
 
 		if (ctx->cfg->role == GP_ROLE_NODE)
 			deliver_local_node(ctx, g, payload, hdr.payload_len,
@@ -415,15 +421,21 @@ static void handle_local_rx(struct win_gw_ctx *ctx, struct win_group_state *g)
 		    src.sin_addr.s_addr == ctx->mcast_iface_ip.s_addr &&
 		    ntohs(src.sin_port) == ctx->mcast_tx_port) {
 			ctx->stats.loop_drops++;
+			gp_trace("drop self-loop on group=%u tx_port=%u",
+				 g->cfg->port, ctx->mcast_tx_port);
 			continue;
 		}
 
 		if ((size_t)n > ctx->cfg->max_payload) {
 			ctx->stats.oversize_drops++;
+			gp_debug("drop oversize local payload=%d max=%u",
+				 n, ctx->cfg->max_payload);
 			continue;
 		}
 
 		ctx->stats.local_rx_pkts++;
+		gp_trace("local rx -> ref[%d]: group=%u len=%d",
+			 ctx->active_ref, g->cfg->port, n);
 
 		if (ctx->cfg->role == GP_ROLE_NODE)
 			deliver_local_node(ctx, g, ctx->rx_buf, (size_t)n,
@@ -721,10 +733,11 @@ int gp_run_gateway(const struct gp_config *cfg)
 	}
 
 	gp_info("gateway started (win32): role=%s cluster=%u gw=%u "
-		"igw_data_port=%u groups=%zu max_payload=%u hb=%ums",
+		"igw_data_port=%u groups=%zu max_payload=%u hb=%ums "
+		"log_level=%s",
 		gp_role_name(cfg->role), cfg->cluster_id, cfg->gateway_id,
 		ctx.igw_data_port, ctx.group_count, cfg->max_payload,
-		cfg->hb_interval_ms);
+		cfg->hb_interval_ms, gp_log_level_name(gp_log_get_level()));
 
 	send_heartbeat(&ctx);
 	next_hb_ms = gp_now_ms() + cfg->hb_interval_ms;

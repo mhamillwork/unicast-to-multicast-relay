@@ -63,7 +63,7 @@ TARGET_CTL    := $(BINDIR)/gpctl
 TARGET_WIN_DAEMON := $(BINDIR)/group-plane.exe
 TARGET_WIN_CTL    := $(BINDIR)/gpctl.exe
 
-TEST_BINS := $(OBJDIR)/test_proto $(OBJDIR)/test_config
+TEST_BINS := $(OBJDIR)/test_proto $(OBJDIR)/test_config $(OBJDIR)/test_log
 
 .PHONY: all windows clean test test-unit test-e2e sanitize install uninstall
 
@@ -98,9 +98,13 @@ $(OBJDIR)/test_proto: tests/test_proto.c $(CORE_OBJS) | $(OBJDIR)
 $(OBJDIR)/test_config: tests/test_config.c $(CORE_OBJS) | $(OBJDIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
+$(OBJDIR)/test_log: tests/test_log.c $(CORE_OBJS) | $(OBJDIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
 test-unit: $(TEST_BINS)
 	./$(OBJDIR)/test_proto
 	./$(OBJDIR)/test_config
+	./$(OBJDIR)/test_log
 
 test-e2e: all
 	bash tests/test_e2e.sh

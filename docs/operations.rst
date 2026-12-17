@@ -74,14 +74,25 @@ Binaries
    Flags:
 
    - ``-c <path>`` — configuration file (required)
+   - ``-l <level>`` — log level: ``off`` | ``error`` | ``warn`` |
+     ``info`` | ``debug`` | ``trace`` (overrides ``GP_LOG_LEVEL`` env
+     and config ``log_level``)
    - ``-t`` — validate configuration and exit
    - ``-v`` — print version and exit
 
-   Signals:
+   Environment:
+
+   - ``GP_LOG_LEVEL`` — overrides config ``log_level`` (overridden by
+     ``-l``); handy for Kubernetes sidecars without editing ConfigMaps
+
+   Signals (Linux):
 
    - ``SIGINT`` / ``SIGTERM`` — log final counters and exit cleanly
    - ``SIGUSR1`` — log live packet, loop-drop, rejection, and failover
      counters to stderr/journald without interrupting forwarding
+   - ``SIGUSR2`` — cycle runtime log level
+     (``info -> debug -> trace -> warn -> error -> info``) without
+     restarting
 
 ``bin/gpctl``
    Operator and test CLI for pod unicast (``node`` mode) and multicast
@@ -284,7 +295,8 @@ All configuration files use ``key = value`` syntax (``#`` comments):
   for ExpressRoute non-fragmentation; max ``65000``)
 - ``hb_interval_ms`` — heartbeat interval in ms (default ``1000``)
 - ``hb_miss_limit`` — missed intervals before timeout/failover (default ``3``)
-- ``log_level`` — ``error`` | ``warn`` | ``info`` | ``debug``
+- ``log_level`` — ``off`` | ``error`` | ``warn`` | ``info`` | ``debug`` |
+  ``trace`` (default ``info``; overridden by ``GP_LOG_LEVEL`` and ``-l``)
 - ``group`` — ``<name> <udp_port> <239_addr>`` (repeatable, up to 64)
 - ``static_member`` — ``<group_port> <ip>:<port>`` (``node`` mode only)
 

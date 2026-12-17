@@ -291,6 +291,7 @@ int gp_signalfd_create(void)
 	sigaddset(&mask, SIGINT);
 	sigaddset(&mask, SIGTERM);
 	sigaddset(&mask, SIGUSR1);
+	sigaddset(&mask, SIGUSR2);
 
 	if (sigprocmask(SIG_BLOCK, &mask, NULL) < 0) {
 		gp_err("sigprocmask failed: %s", strerror(errno));

@@ -4,15 +4,27 @@
 #include <windows.h>
 #endif
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
 #include "gp_log.h"
 
-static enum gp_log_level current_level = GP_LOG_INFO;
+enum gp_log_level gp_log_current_level = GP_LOG_INFO;
 
-static const char *level_str(enum gp_log_level level)
+static int str_eq_ci(const char *a, const char *b)
+{
+	while (*a && *b) {
+		if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+			return 0;
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+static const char *level_tag(enum gp_log_level level)
 {
 	switch (level) {
 	case GP_LOG_ERROR:
@@ -23,14 +35,71 @@ static const char *level_str(enum gp_log_level level)
 		return "INF";
 	case GP_LOG_DEBUG:
 		return "DBG";
+	case GP_LOG_TRACE:
+		return "TRC";
 	default:
-		return "UNK";
+		return "OFF";
+	}
+}
+
+const char *gp_log_level_name(enum gp_log_level level)
+{
+	switch (level) {
+	case GP_LOG_OFF:
+		return "off";
+	case GP_LOG_ERROR:
+		return "error";
+	case GP_LOG_WARN:
+		return "warn";
+	case GP_LOG_INFO:
+		return "info";
+	case GP_LOG_DEBUG:
+		return "debug";
+	case GP_LOG_TRACE:
+		return "trace";
+	default:
+		return "unknown";
 	}
 }
 
 void gp_log_set_level(enum gp_log_level level)
 {
-	current_level = level;
+	if (level < GP_LOG_OFF)
+		level = GP_LOG_OFF;
+	if (level > GP_LOG_TRACE)
+		level = GP_LOG_TRACE;
+	gp_log_current_level = level;
+}
+
+enum gp_log_level gp_log_get_level(void)
+{
+	return gp_log_current_level;
+}
+
+enum gp_log_level gp_log_cycle_level(void)
+{
+	enum gp_log_level next;
+
+	switch (gp_log_current_level) {
+	case GP_LOG_INFO:
+		next = GP_LOG_DEBUG;
+		break;
+	case GP_LOG_DEBUG:
+		next = GP_LOG_TRACE;
+		break;
+	case GP_LOG_TRACE:
+		next = GP_LOG_WARN;
+		break;
+	case GP_LOG_WARN:
+		next = GP_LOG_ERROR;
+		break;
+	default:
+		next = GP_LOG_INFO;
+		break;
+	}
+
+	gp_log_current_level = next;
+	return next;
 }
 
 int gp_log_parse_level(const char *str, enum gp_log_level *out)
@@ -38,20 +107,28 @@ int gp_log_parse_level(const char *str, enum gp_log_level *out)
 	if (!str || !out)
 		return -1;
 
-	if (strcmp(str, "error") == 0) {
+	if (str_eq_ci(str, "off") || str_eq_ci(str, "none")) {
+		*out = GP_LOG_OFF;
+		return 0;
+	}
+	if (str_eq_ci(str, "error") || str_eq_ci(str, "err")) {
 		*out = GP_LOG_ERROR;
 		return 0;
 	}
-	if (strcmp(str, "warn") == 0) {
+	if (str_eq_ci(str, "warn") || str_eq_ci(str, "warning")) {
 		*out = GP_LOG_WARN;
 		return 0;
 	}
-	if (strcmp(str, "info") == 0) {
+	if (str_eq_ci(str, "info") || str_eq_ci(str, "inf")) {
 		*out = GP_LOG_INFO;
 		return 0;
 	}
-	if (strcmp(str, "debug") == 0) {
+	if (str_eq_ci(str, "debug") || str_eq_ci(str, "dbg")) {
 		*out = GP_LOG_DEBUG;
+		return 0;
+	}
+	if (str_eq_ci(str, "trace") || str_eq_ci(str, "trc")) {
+		*out = GP_LOG_TRACE;
 		return 0;
 	}
 	return -1;
@@ -61,7 +138,7 @@ void gp_log_msg(enum gp_log_level level, const char *fmt, ...)
 {
 	va_list ap;
 
-	if (level > current_level)
+	if (!gp_log_enabled(level))
 		return;
 
 #ifdef _WIN32
@@ -72,7 +149,7 @@ void gp_log_msg(enum gp_log_level level, const char *fmt, ...)
 		fprintf(stderr, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ [%s] ",
 			st.wYear, st.wMonth, st.wDay,
 			st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-			level_str(level));
+			level_tag(level));
 	}
 #else
 	{
@@ -85,7 +162,7 @@ void gp_log_msg(enum gp_log_level level, const char *fmt, ...)
 		strftime(time_buf, sizeof(time_buf), "%Y-%m-%dT%H:%M:%S",
 			 &tm_buf);
 		fprintf(stderr, "%s.%03ldZ [%s] ", time_buf,
-			ts.tv_nsec / 1000000L, level_str(level));
+			ts.tv_nsec / 1000000L, level_tag(level));
 	}
 #endif
 

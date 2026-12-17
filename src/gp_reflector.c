@@ -165,6 +165,9 @@ static void handle_ctrl(struct reflector_ctx *ctx)
 			gp_info("gateway joined: gw=%u endpoint=%s:%u groups=%u",
 				msg.gw_id, ip_str, msg.data_port,
 				msg.group_count);
+		} else {
+			gp_debug("hb refresh: gw=%u seq=%u groups=%u",
+				 msg.gw_id, msg.seq, msg.group_count);
 		}
 
 		gw->active = true;
@@ -221,8 +224,14 @@ static void fanout_packet(struct reflector_ctx *ctx,
 		tx_cnt++;
 	}
 
-	if (tx_cnt == 0)
+	if (tx_cnt == 0) {
+		gp_trace("fanout: sender=%u group=%u len=%u targets=0",
+			 hdr->sender_id, hdr->group_port, hdr->payload_len);
 		return;
+	}
+
+	gp_trace("fanout: sender=%u group=%u len=%u targets=%u",
+		 hdr->sender_id, hdr->group_port, hdr->payload_len, tx_cnt);
 
 	{
 		unsigned int sent_total = 0;
@@ -393,9 +402,10 @@ int gp_run_reflector(const struct gp_config *cfg)
 
 	inet_ntop(AF_INET, &cfg->bind_addr, ip_str, sizeof(ip_str));
 	gp_info("reflector started: cluster=%u bind=%s data_port=%u "
-		"ctrl_port=%u max_payload=%u timeout=%ums",
+		"ctrl_port=%u max_payload=%u timeout=%ums log_level=%s",
 		cfg->cluster_id, ip_str, cfg->data_port, cfg->ctrl_port,
-		cfg->max_payload, cfg->hb_interval_ms * cfg->hb_miss_limit);
+		cfg->max_payload, cfg->hb_interval_ms * cfg->hb_miss_limit,
+		gp_log_level_name(gp_log_get_level()));
 
 	while (running) {
 		int nfds;
@@ -430,6 +440,13 @@ int gp_run_reflector(const struct gp_config *cfg)
 				       (ssize_t)sizeof(si)) {
 					if (si.ssi_signo == SIGUSR1) {
 						log_stats(&ctx);
+					} else if (si.ssi_signo == SIGUSR2) {
+						enum gp_log_level lvl;
+
+						lvl = gp_log_cycle_level();
+						gp_log_msg(lvl,
+							   "log level changed to %s",
+							   gp_log_level_name(lvl));
 					} else {
 						gp_info("signal %u received, stopping",
 							si.ssi_signo);

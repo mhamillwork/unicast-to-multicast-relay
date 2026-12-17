@@ -50,11 +50,14 @@ Or build natively on Windows from an **x64 Native Tools Command Prompt** (MSVC):
 deploy\windows\build-msvc.bat
 ```
 
-Validate any configuration file without starting sockets:
+Validate any configuration file without starting sockets (or override log level with `-l` or `GP_LOG_LEVEL`):
 
 ```sh
 ./bin/group-plane -t -c configs/reflector.conf.example
+./bin/group-plane -c configs/cloud-gw.conf.example -l debug
 ```
+
+Log levels: `off`, `error`, `warn`, `info` (default), `debug` (heartbeats/drops), `trace` (per-packet data path). Precedence: `-l` > `GP_LOG_LEVEL` > `log_level` in config. On Linux, send `SIGUSR2` to cycle levels at runtime without restarting.
 
 ## Where and how the code runs
 
