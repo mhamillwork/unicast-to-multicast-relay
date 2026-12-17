@@ -5,3 +5,8 @@ bin/
 bin-san/
 *.o
 *.obj
+**/.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+generated-win-bootstrap.ps1

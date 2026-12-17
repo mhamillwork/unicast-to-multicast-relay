@@ -1,0 +1,61 @@
+#cloud-config
+package_update: true
+packages:
+  - gcc
+  - make
+  - git
+  - curl
+
+write_files:
+  - path: /etc/group-plane/reflector.conf
+    permissions: "0644"
+    content: |
+      role = reflector
+      cluster_id = ${cluster_id}
+      bind_addr = 0.0.0.0
+      data_port = ${data_port}
+      ctrl_port = ${ctrl_port}
+      max_payload = 1350
+      hb_interval_ms = 1000
+      hb_miss_limit = 3
+      log_level = ${log_level}
+
+  - path: /etc/systemd/system/group-plane@.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Group Plane Multicast Relay (%i)
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      ExecStartPre=/usr/local/bin/group-plane -t -c /etc/group-plane/%i.conf
+      ExecStart=/usr/local/bin/group-plane -c /etc/group-plane/%i.conf
+      Restart=always
+      RestartSec=1s
+      LimitNOFILE=65536
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+      PrivateTmp=yes
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - |
+    set -euxo pipefail
+    if [ -n "${artifact_base_url}" ]; then
+      curl -fsSL "${artifact_base_url}/group-plane" -o /usr/local/bin/group-plane
+      chmod 0755 /usr/local/bin/group-plane
+    else
+      rm -rf /tmp/gp-src
+      git clone --depth 1 --branch "${repo_branch}" "${repo_url}" /tmp/gp-src
+      make -C /tmp/gp-src all
+      install -m 0755 /tmp/gp-src/bin/group-plane /usr/local/bin/group-plane
+      install -m 0755 /tmp/gp-src/bin/gpctl /usr/local/bin/gpctl
+      rm -rf /tmp/gp-src
+    fi
+    systemctl daemon-reload
+    systemctl enable --now group-plane@reflector

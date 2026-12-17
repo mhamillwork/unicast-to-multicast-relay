@@ -60,16 +60,18 @@ WIN_CTL_OBJS    := $(patsubst src/%.c,$(WINOBJDIR)/%.o,$(WIN_CTL_SRCS))
 
 TARGET_DAEMON := $(BINDIR)/group-plane
 TARGET_CTL    := $(BINDIR)/gpctl
+TARGET_DUMMY  := $(BINDIR)/mcast-dummy-driver
 TARGET_WIN_DAEMON := $(BINDIR)/group-plane.exe
 TARGET_WIN_CTL    := $(BINDIR)/gpctl.exe
+TARGET_WIN_DUMMY  := $(BINDIR)/mcast-dummy-driver.exe
 
 TEST_BINS := $(OBJDIR)/test_proto $(OBJDIR)/test_config $(OBJDIR)/test_log
 
 .PHONY: all windows clean test test-unit test-e2e sanitize install uninstall
 
-all: $(TARGET_DAEMON) $(TARGET_CTL)
+all: $(TARGET_DAEMON) $(TARGET_CTL) $(TARGET_DUMMY)
 
-windows: $(TARGET_WIN_DAEMON) $(TARGET_WIN_CTL)
+windows: $(TARGET_WIN_DAEMON) $(TARGET_WIN_CTL) $(TARGET_WIN_DUMMY)
 
 $(BINDIR) $(OBJDIR) $(WINOBJDIR):
 	mkdir -p $@
@@ -86,10 +88,16 @@ $(TARGET_DAEMON): $(DAEMON_OBJS) | $(BINDIR)
 $(TARGET_CTL): $(CTL_OBJS) | $(BINDIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
+$(TARGET_DUMMY): tests/mcast_dummy_driver.c $(OBJDIR)/gp_log.o $(OBJDIR)/gp_net.o | $(BINDIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
 $(TARGET_WIN_DAEMON): $(WIN_DAEMON_OBJS) | $(BINDIR)
 	$(WINCC) $(WINCFLAGS) -o $@ $^ $(WINLDFLAGS)
 
 $(TARGET_WIN_CTL): $(WIN_CTL_OBJS) | $(BINDIR)
+	$(WINCC) $(WINCFLAGS) -o $@ $^ $(WINLDFLAGS)
+
+$(TARGET_WIN_DUMMY): tests/mcast_dummy_driver.c $(WINOBJDIR)/gp_log.o $(WINOBJDIR)/gp_net_win32.o | $(BINDIR)
 	$(WINCC) $(WINCFLAGS) -o $@ $^ $(WINLDFLAGS)
 
 $(OBJDIR)/test_proto: tests/test_proto.c $(CORE_OBJS) | $(OBJDIR)

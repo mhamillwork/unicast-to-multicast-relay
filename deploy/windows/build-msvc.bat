@@ -24,5 +24,11 @@ cl %CFLAGS% /Fe:bin\gpctl.exe ^
   src\gpctl.c ^
   %LIBS% || exit /b 1
 
+cl %CFLAGS% /Fe:bin\mcast-dummy-driver.exe ^
+  src\gp_log.c ^
+  src\gp_net_win32.c ^
+  tests\mcast_dummy_driver.c ^
+  %LIBS% || exit /b 1
+
 del /q *.obj 2>nul
-echo Built bin\group-plane.exe and bin\gpctl.exe
+echo Built bin\group-plane.exe, bin\gpctl.exe, and bin\mcast-dummy-driver.exe

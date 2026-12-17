@@ -1,0 +1,34 @@
+proxmox_endpoint  = "https://192.168.1.10:8006/"
+proxmox_api_token = "terraform@pve!tf=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+proxmox_insecure  = true
+node_name         = "pve"
+
+vm_datastore       = "local-lvm"
+snippets_datastore = "local"
+bridge             = "vmbr0"
+# vlan_id          = 100
+
+linux_template_id   = 9000
+windows_template_id = 9001
+
+# dummy_os: "linux", "windows", or "both"
+dummy_os                 = "both"
+enable_standby_reflector = false
+
+gateway_ip           = "192.168.1.1"
+cidr_prefix          = 24
+reflector_active_ip  = "192.168.1.210"
+reflector_standby_ip = "192.168.1.211"
+linux_dummy_ip       = "192.168.1.220"
+windows_dummy_ip     = "192.168.1.230"
+
+admin_username = "gpadmin"
+ssh_public_key = "ssh-ed25519 AAAA... your-key"
+
+cluster_id = 1001
+group_ip   = "239.1.1.10"
+group_port = 5000
+log_level  = "info"
+
+# Leave empty to build from git on Linux VMs; point to an HTTP server for Windows .exe binaries
+artifact_base_url = ""

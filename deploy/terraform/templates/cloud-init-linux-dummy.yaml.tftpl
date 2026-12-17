@@ -1,0 +1,122 @@
+#cloud-config
+package_update: true
+packages:
+  - gcc
+  - make
+  - git
+  - curl
+  - iproute2
+  - nftables
+  - tcpdump
+
+write_files:
+  - path: /etc/group-plane/cloud.conf
+    permissions: "0644"
+    content: |
+      role = cloud
+      cluster_id = ${cluster_id}
+      gateway_id = ${gateway_id}
+      bind_addr = 0.0.0.0
+      data_port = ${data_port}
+      ctrl_port = ${ctrl_port}
+      reflector_active = ${reflector_active}:${data_port}:${ctrl_port}
+      %{ if reflector_standby != "" ~}
+      reflector_standby = ${reflector_standby}:${data_port}:${ctrl_port}
+      %{ endif ~}
+      max_payload = 1350
+      hb_interval_ms = 1000
+      hb_miss_limit = 3
+      log_level = ${log_level}
+      group = feed-a ${group_port} ${group_ip}
+
+  - path: /usr/local/sbin/group-plane-mcast-setup.sh
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      CLOUD_NIC="$(ip -o route show default | awk '{print $5; exit}')"
+      ip link set lo multicast on
+      ip route replace 239.0.0.0/8 dev lo
+      if [ -n "$CLOUD_NIC" ]; then
+        nft add table inet group_plane
+        nft add chain inet group_plane output '{ type filter hook output priority 0; policy accept; }'
+        nft flush chain inet group_plane output
+        nft add rule inet group_plane output oifname "$CLOUD_NIC" ip daddr 239.0.0.0/8 counter drop
+      fi
+
+  - path: /etc/systemd/system/group-plane-net.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Configure lo multicast and drop outbound 239 on cloud NIC
+      After=network-online.target
+      Wants=network-online.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/group-plane-mcast-setup.sh
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/group-plane@.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Group Plane Multicast Relay (%i)
+      After=network-online.target group-plane-net.service
+      Requires=group-plane-net.service
+
+      [Service]
+      Type=simple
+      ExecStartPre=/usr/local/bin/group-plane -t -c /etc/group-plane/%i.conf
+      ExecStart=/usr/local/bin/group-plane -c /etc/group-plane/%i.conf
+      Restart=always
+      RestartSec=1s
+      LimitNOFILE=65536
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+      PrivateTmp=yes
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/mcast-dummy-driver.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Group Plane Multicast Dummy Driver
+      After=group-plane@cloud.service
+      Wants=group-plane@cloud.service
+
+      [Service]
+      Type=simple
+      ExecStart=/usr/local/bin/mcast-dummy-driver -g ${group_ip} -p ${group_port} -i 127.0.0.1 -n ${node_name} -t 1000 -l ${log_level}
+      Restart=always
+      RestartSec=1s
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  - |
+    set -euxo pipefail
+    if [ -n "${artifact_base_url}" ]; then
+      curl -fsSL "${artifact_base_url}/group-plane" -o /usr/local/bin/group-plane
+      curl -fsSL "${artifact_base_url}/mcast-dummy-driver" -o /usr/local/bin/mcast-dummy-driver
+      chmod 0755 /usr/local/bin/group-plane /usr/local/bin/mcast-dummy-driver
+    else
+      rm -rf /tmp/gp-src
+      git clone --depth 1 --branch "${repo_branch}" "${repo_url}" /tmp/gp-src
+      make -C /tmp/gp-src all
+      install -m 0755 /tmp/gp-src/bin/group-plane /usr/local/bin/group-plane
+      install -m 0755 /tmp/gp-src/bin/gpctl /usr/local/bin/gpctl
+      install -m 0755 /tmp/gp-src/bin/mcast-dummy-driver /usr/local/bin/mcast-dummy-driver
+      rm -rf /tmp/gp-src
+    fi
+    systemctl daemon-reload
+    systemctl enable --now group-plane-net.service
+    systemctl enable --now group-plane@cloud.service
+    systemctl enable --now mcast-dummy-driver.service

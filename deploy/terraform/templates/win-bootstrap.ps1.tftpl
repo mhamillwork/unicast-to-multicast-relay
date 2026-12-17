@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: MIT
+# Terraform-rendered bootstrap for a Windows VM running group-plane.exe (cloud)
+# and mcast-dummy-driver.exe on the Microsoft KM-TEST Loopback Adapter.
+$ErrorActionPreference = "Stop"
+
+$BinDir     = "C:\Program Files\group-plane"
+$CfgDir     = "C:\ProgramData\group-plane"
+$LogDir     = "C:\ProgramData\group-plane\logs"
+$LoopbackIP = "${mcast_addr}"
+$LoopAlias  = "GroupPlaneLoopback"
+$ArtBase    = "${artifact_base_url}"
+
+New-Item -ItemType Directory -Force -Path $BinDir, $CfgDir, $LogDir | Out-Null
+
+# 1. Write cloud.conf
+$cloudConf = @"
+role = cloud
+cluster_id = ${cluster_id}
+gateway_id = ${gateway_id}
+bind_addr = 0.0.0.0
+data_port = ${data_port}
+ctrl_port = ${ctrl_port}
+mcast_addr = ${mcast_addr}
+reflector_active = ${reflector_active}:${data_port}:${ctrl_port}
+%{ if reflector_standby != "" ~}
+reflector_standby = ${reflector_standby}:${data_port}:${ctrl_port}
+%{ endif ~}
+max_payload = 1350
+hb_interval_ms = 1000
+hb_miss_limit = 3
+log_level = ${log_level}
+group = feed-a ${group_port} ${group_ip}
+"@
+Set-Content -Path "$CfgDir\cloud.conf" -Value $cloudConf -Encoding Ascii
+
+# 2. Download prebuilt Windows binaries when artifact_base_url is set
+if ($ArtBase -ne "") {
+    Invoke-WebRequest -Uri "$ArtBase/group-plane.exe" -OutFile "$BinDir\group-plane.exe" -UseBasicParsing
+    Invoke-WebRequest -Uri "$ArtBase/mcast-dummy-driver.exe" -OutFile "$BinDir\mcast-dummy-driver.exe" -UseBasicParsing
+}
+
+# 3. Ensure Microsoft KM-TEST Loopback Adapter exists (install via LoopbackAdapter module if missing)
+$adapter = Get-NetAdapter -ErrorAction SilentlyContinue |
+    Where-Object { $_.InterfaceDescription -like "*KM-TEST Loopback*" -or $_.Name -eq $LoopAlias } |
+    Select-Object -First 1
+
+if (-not $adapter) {
+    Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force | Out-Null
+    Install-Module -Name LoopbackAdapter -Force -Scope AllUsers
+    New-LoopbackAdapter -Name $LoopAlias -Force | Out-Null
+    $adapter = Get-NetAdapter -Name $LoopAlias
+}
+
+if ($adapter.Name -ne $LoopAlias) {
+    Rename-NetAdapter -Name $adapter.Name -NewName $LoopAlias
+}
+
+Get-NetIPAddress -InterfaceAlias $LoopAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
+New-NetIPAddress -InterfaceAlias $LoopAlias -IPAddress $LoopbackIP -PrefixLength 32 | Out-Null
+Set-DnsClient -InterfaceAlias $LoopAlias -RegisterThisConnectionsAddress $false
+
+$ifIndex = (Get-NetAdapter -Name $LoopAlias).ifIndex
+& route delete 239.0.0.0 2>$null | Out-Null
+& route -p add 239.0.0.0 mask 255.0.0.0 $LoopbackIP metric 1 if $ifIndex | Out-Null
+
+# 4. Block outbound 239.0.0.0/8 on non-loopback NICs via Windows Firewall
+$rulePrefix = "GroupPlane-Block-Outbound-239-CloudNIC"
+Remove-NetFirewallRule -DisplayName "$rulePrefix-*" -ErrorAction SilentlyContinue
+Get-NetAdapter | Where-Object { $_.ifIndex -ne $ifIndex -and $_.Status -eq "Up" } | ForEach-Object {
+    New-NetFirewallRule `
+        -DisplayName "$rulePrefix-$($_.Name)" `
+        -Direction Outbound `
+        -Action Block `
+        -Protocol UDP `
+        -RemoteAddress 239.0.0.0/8 `
+        -InterfaceAlias $_.Name | Out-Null
+}
+
+# Allow inter-gateway unicast UDP 7000/7001 inbound from reflector
+Remove-NetFirewallRule -DisplayName "GroupPlane-Unicast-In" -ErrorAction SilentlyContinue
+New-NetFirewallRule `
+    -DisplayName "GroupPlane-Unicast-In" `
+    -Direction Inbound `
+    -Action Allow `
+    -Protocol UDP `
+    -LocalPort ${data_port},${ctrl_port} | Out-Null
+
+# 5. Register and start GroupPlane Windows Service (if binary is present)
+if (Test-Path "$BinDir\group-plane.exe") {
+    & "$BinDir\group-plane.exe" -t -c "$CfgDir\cloud.conf"
+    if ($LASTEXITCODE -ne 0) { throw "group-plane.exe config validation failed" }
+
+    $binArg = "`"$BinDir\group-plane.exe`" --service -c `"$CfgDir\cloud.conf`""
+    if (Get-Service -Name "GroupPlane" -ErrorAction SilentlyContinue) {
+        Stop-Service -Name "GroupPlane" -Force -ErrorAction SilentlyContinue
+        & sc.exe config GroupPlane binPath= $binArg start= auto | Out-Null
+    } else {
+        & sc.exe create GroupPlane binPath= $binArg start= auto DisplayName= "Group Plane Multicast Relay" | Out-Null
+    }
+    Start-Service -Name "GroupPlane"
+}
+
+# 6. Register and start mcast-dummy-driver.exe as a background Scheduled Task at startup
+if (Test-Path "$BinDir\mcast-dummy-driver.exe") {
+    $taskName = "GroupPlaneDummyDriver"
+    $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"`"$BinDir\mcast-dummy-driver.exe`" -g ${group_ip} -p ${group_port} -i $LoopbackIP -n ${node_name} -t 1000 -l ${log_level} >> `"$LogDir\dummy-driver.log`" 2>&1`""
+    $trigger = New-ScheduledTaskTrigger -AtStartup
+    $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest
+    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null
+    Start-ScheduledTask -TaskName $taskName
+}

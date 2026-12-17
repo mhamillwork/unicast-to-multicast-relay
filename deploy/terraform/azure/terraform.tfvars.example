@@ -1,0 +1,18 @@
+prefix         = "gp-lab"
+location       = "eastus"
+admin_cidr     = "203.0.113.10/32"
+admin_username = "gpadmin"
+ssh_public_key = "ssh-ed25519 AAAA... your-key"
+
+# dummy_os: "linux", "windows", or "both"
+dummy_os                 = "both"
+windows_admin_password   = "ChangeMe-StrongPass123!"
+enable_standby_reflector = false
+
+cluster_id = 1001
+group_ip   = "239.1.1.10"
+group_port = 5000
+log_level  = "info"
+
+# Leave empty to build from git on Linux VMs; required for Windows .exe download
+artifact_base_url = ""
