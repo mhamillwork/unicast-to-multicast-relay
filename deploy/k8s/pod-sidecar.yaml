@@ -13,10 +13,10 @@ metadata:
   name: group-plane-sidecar-template
   namespace: group-plane
 data:
-  cloud.conf.tmpl: |
+  cloud.conf: |
     role = cloud
     cluster_id = 1001
-    gateway_id = __GATEWAY_ID__
+    gateway_id = auto
     bind_addr = 0.0.0.0
     data_port = 7000
     ctrl_port = 7001
@@ -26,6 +26,7 @@ data:
     hb_interval_ms = 1000
     hb_miss_limit = 3
     log_level = info
+    auto_discover = true
     group = feed-a 5000 239.1.1.10
     group = feed-b 5001 239.1.1.11
 ---
@@ -61,23 +62,11 @@ spec:
         - name: group-plane
           image: ghcr.io/example/group-plane:1.0.0
           env:
-            - name: POD_IP
-              valueFrom:
-                fieldRef:
-                  fieldPath: status.podIP
             - name: GP_LOG_LEVEL
               value: "info"
-          command:
-            - /bin/sh
-            - -ec
-            - |
-              # Derive a unique nonzero 32-bit gateway_id from the IPv4 pod IP.
-              IFS=. read -r a b c d <<EOF
-              $POD_IP
-              EOF
-              GW_ID=$(( a * 16777216 + b * 65536 + c * 256 + d ))
-              sed "s/__GATEWAY_ID__/${GW_ID}/g" /etc/group-plane/cloud.conf.tmpl > /tmp/cloud.conf
-              exec /usr/local/bin/group-plane -c /tmp/cloud.conf
+          args:
+            - "-c"
+            - "/etc/group-plane/cloud.conf"
           volumeMounts:
             - name: gp-config
               mountPath: /etc/group-plane

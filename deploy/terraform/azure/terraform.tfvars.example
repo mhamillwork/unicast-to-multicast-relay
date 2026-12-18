@@ -6,6 +6,8 @@ ssh_public_key = "ssh-ed25519 AAAA... your-key"
 
 # dummy_os: "linux", "windows", or "both"
 dummy_os                 = "both"
+# gateway_role: "tun" (L3 TUN/Wintun, zero static groups) or "cloud" (L4 loopback fallback)
+gateway_role             = "tun"
 windows_admin_password   = "ChangeMe-StrongPass123!"
 enable_standby_reflector = false
 

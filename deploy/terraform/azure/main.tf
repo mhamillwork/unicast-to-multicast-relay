@@ -19,6 +19,7 @@ locals {
   })
 
   linux_dummy_cloud_init = templatefile("${path.module}/../templates/cloud-init-linux-dummy.yaml.tftpl", {
+    gateway_role      = var.gateway_role
     cluster_id        = var.cluster_id
     gateway_id        = 201
     data_port         = var.data_port
@@ -35,6 +36,7 @@ locals {
   })
 
   win_bootstrap = templatefile("${path.module}/../templates/win-bootstrap.ps1.tftpl", {
+    gateway_role      = var.gateway_role
     cluster_id        = var.cluster_id
     gateway_id        = 251
     data_port         = var.data_port

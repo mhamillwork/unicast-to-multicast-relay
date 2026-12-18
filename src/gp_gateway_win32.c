@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gp_config.h"
@@ -17,13 +18,12 @@
 
 #define GW_PKT_BUF_SIZE		(GP_DATA_HDR_LEN + GP_HARD_MAX_PAYLOAD)
 #define GW_MAX_POLLFDS		(3 + GP_MAX_GROUPS)
+#define GW_MAX_DRAIN		256
+#define GW_GROUP_HASH_SIZE	1024U
+#define GW_GROUP_HASH_MASK	(GW_GROUP_HASH_SIZE - 1U)
 
 static volatile LONG win_stop_flag;
-
-void gp_win_request_stop(void)
-{
-	InterlockedExchange(&win_stop_flag, 1);
-}
+static volatile LONG win_reload_flag;
 
 static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type)
 {
@@ -39,6 +39,33 @@ static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type)
 	}
 }
 
+void gp_win_request_stop(void)
+{
+	InterlockedExchange(&win_stop_flag, 1);
+}
+
+void gp_win_request_reload(void)
+{
+	InterlockedExchange(&win_reload_flag, 1);
+}
+
+bool gp_win_consume_reload(void)
+{
+	return InterlockedExchange(&win_reload_flag, 0) != 0;
+}
+
+bool gp_win_is_stopping(void)
+{
+	return InterlockedCompareExchange(&win_stop_flag, 0, 0) != 0;
+}
+
+void gp_win_reset_signals(void)
+{
+	InterlockedExchange(&win_stop_flag, 0);
+	InterlockedExchange(&win_reload_flag, 0);
+	SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+}
+
 struct win_member {
 	bool			active;
 	bool			is_static;
@@ -47,11 +74,17 @@ struct win_member {
 };
 
 struct win_group_state {
-	const struct gp_group_cfg *cfg;
+	struct gp_group_key	key;
 	SOCKET			rx_sock;
 	struct sockaddr_in	mcast_dst;
-	struct win_member	members[GP_MAX_LOCAL_MEMBERS];
+	struct win_member	*members;	/* allocated in node mode only (FM-16) */
 	size_t			member_count;
+};
+
+struct win_group_hash_slot {
+	bool			used;
+	struct gp_group_key	key;
+	uint16_t		idx;
 };
 
 struct win_stats {
@@ -68,25 +101,30 @@ struct win_stats {
 };
 
 struct win_gw_ctx {
-	const struct gp_config	*cfg;
+	struct gp_config	*cfg;
 
 	SOCKET			igw_data_sock;
 	SOCKET			igw_ctrl_sock;
 	SOCKET			mem_ctrl_sock;
 	SOCKET			mcast_tx_sock;
 
+	uint32_t		gateway_id;
 	uint16_t		igw_data_port;
 	struct in_addr		mcast_iface_ip;
 	uint16_t		mcast_tx_port;
 
+	bool			ref_resolved[2];
 	struct sockaddr_in	ref_data_addr[2];
 	struct sockaddr_in	ref_ctrl_addr[2];
+	bool			ref_learned_data[2];
+	struct sockaddr_in	ref_learned_data_addr[2];
 	int			active_ref;
 	uint32_t		hb_seq;
 	bool			hb_inflight;
 	uint32_t		missed_acks;
 
 	struct win_group_state	groups[GP_MAX_GROUPS];
+	struct win_group_hash_slot group_hash[GW_GROUP_HASH_SIZE];
 	size_t			group_count;
 
 	struct win_stats	stats;
@@ -95,26 +133,108 @@ struct win_gw_ctx {
 	uint8_t			frame_buf[GW_PKT_BUF_SIZE];
 };
 
+static uint32_t win_hash_group_key(struct gp_group_key k)
+{
+	uint64_t x = ((uint64_t)k.ip << 16) | (uint64_t)k.port;
+
+	x ^= x >> 33;
+	x *= 0xff51afd7ed558ccdULL;
+	x ^= x >> 33;
+	x *= 0xc4ceb9fe1a85ec53ULL;
+	x ^= x >> 33;
+	return (uint32_t)x;
+}
+
+static void win_group_hash_insert(struct win_gw_ctx *ctx,
+				  struct gp_group_key key, uint16_t idx)
+{
+	uint32_t pos = win_hash_group_key(key) & GW_GROUP_HASH_MASK;
+	uint32_t steps;
+
+	for (steps = 0; steps < GW_GROUP_HASH_SIZE; steps++) {
+		struct win_group_hash_slot *s = &ctx->group_hash[pos];
+
+		if (!s->used) {
+			s->used = true;
+			s->key = key;
+			s->idx = idx;
+			return;
+		}
+		if (gp_group_key_eq(&s->key, &key)) {
+			s->idx = idx;
+			return;
+		}
+		pos = (pos + 1U) & GW_GROUP_HASH_MASK;
+	}
+}
+
+static struct win_group_state *find_group_by_key(struct win_gw_ctx *ctx,
+						 struct gp_group_key key)
+{
+	uint32_t pos = win_hash_group_key(key) & GW_GROUP_HASH_MASK;
+	uint32_t steps;
+
+	for (steps = 0; steps < GW_GROUP_HASH_SIZE; steps++) {
+		const struct win_group_hash_slot *s = &ctx->group_hash[pos];
+
+		if (!s->used)
+			return NULL;
+		if (gp_group_key_eq(&s->key, &key))
+			return &ctx->groups[s->idx];
+		pos = (pos + 1U) & GW_GROUP_HASH_MASK;
+	}
+	return NULL;
+}
+
 static struct win_group_state *find_group_by_port(struct win_gw_ctx *ctx,
 						  uint16_t port)
 {
 	size_t i;
 
 	for (i = 0; i < ctx->group_count; i++) {
-		if (ctx->groups[i].cfg->port == port)
+		if (ctx->groups[i].key.port == port)
 			return &ctx->groups[i];
 	}
 	return NULL;
 }
 
+static bool resolve_reflector_slot(struct win_gw_ctx *ctx, int slot)
+{
+	const struct gp_reflector_ep *ep = &ctx->cfg->reflectors[slot];
+	struct in_addr ip;
+
+	if (!ep->configured) {
+		ctx->ref_resolved[slot] = false;
+		ctx->ref_learned_data[slot] = false;
+		return false;
+	}
+	if (gp_resolve_ipv4(ep->host, &ip) < 0)
+		return ctx->ref_resolved[slot];
+
+	ctx->ref_learned_data[slot] = false;
+
+	memset(&ctx->ref_data_addr[slot], 0, sizeof(ctx->ref_data_addr[slot]));
+	ctx->ref_data_addr[slot].sin_family = AF_INET;
+	ctx->ref_data_addr[slot].sin_addr = ip;
+	ctx->ref_data_addr[slot].sin_port = htons(ep->data_port);
+
+	memset(&ctx->ref_ctrl_addr[slot], 0, sizeof(ctx->ref_ctrl_addr[slot]));
+	ctx->ref_ctrl_addr[slot].sin_family = AF_INET;
+	ctx->ref_ctrl_addr[slot].sin_addr = ip;
+	ctx->ref_ctrl_addr[slot].sin_port = htons(ep->ctrl_port);
+
+	ctx->ref_resolved[slot] = true;
+	return true;
+}
+
 static void log_stats(const struct win_gw_ctx *ctx)
 {
 	gp_info("gateway stats: role=%s cluster=%u gw=%u active_ref=%d "
-		"local_rx=%llu local_tx=%llu igw_rx=%llu igw_tx=%llu "
-		"loop_drop=%llu bad_src=%llu bad_cluster=%llu oversize=%llu "
-		"tx_err=%llu failovers=%llu",
+		"groups=%zu local_rx=%llu local_tx=%llu igw_rx=%llu "
+		"igw_tx=%llu loop_drop=%llu bad_src=%llu bad_cluster=%llu "
+		"oversize=%llu tx_err=%llu failovers=%llu",
 		gp_role_name(ctx->cfg->role), ctx->cfg->cluster_id,
-		ctx->cfg->gateway_id, ctx->active_ref,
+		ctx->gateway_id, ctx->active_ref, ctx->group_count,
 		(unsigned long long)ctx->stats.local_rx_pkts,
 		(unsigned long long)ctx->stats.local_tx_pkts,
 		(unsigned long long)ctx->stats.igw_rx_pkts,
@@ -129,37 +249,66 @@ static void log_stats(const struct win_gw_ctx *ctx)
 
 static void send_heartbeat(struct win_gw_ctx *ctx)
 {
-	struct gp_ctrl_msg msg;
-	uint8_t buf[GP_CTRL_HDR_LEN + GP_MAX_GROUPS * 2U];
-	size_t len;
+	struct gp_group_key all[GP_MAX_GROUPS];
+	uint16_t total = 0;
+	uint8_t chunk_total;
+	uint8_t c;
+	uint32_t seq;
 	size_t i;
 
-	memset(&msg, 0, sizeof(msg));
-	msg.cluster_id = ctx->cfg->cluster_id;
-	msg.gw_id = ctx->cfg->gateway_id;
-	msg.seq = ++ctx->hb_seq;
-	msg.data_port = ctx->igw_data_port;
-	msg.type = GP_CTRL_HB;
+	if (!ctx->ref_resolved[ctx->active_ref] &&
+	    !resolve_reflector_slot(ctx, ctx->active_ref)) {
+		ctx->hb_inflight = true;
+		return;
+	}
 
 	for (i = 0; i < ctx->group_count; i++) {
 		if (ctx->cfg->role == GP_ROLE_NODE &&
 		    ctx->groups[i].member_count == 0)
 			continue;
-		msg.groups[msg.group_count++] = ctx->groups[i].cfg->port;
+		all[total++] = ctx->groups[i].key;
 	}
 
-	len = gp_encode_ctrl(buf, sizeof(buf), &msg);
-	if (len == 0)
-		return;
+	seq = ++ctx->hb_seq;
+	chunk_total = (total == 0) ? 1U :
+		(uint8_t)((total + GP_CTRL_CHUNK_GROUPS - 1U) /
+			  GP_CTRL_CHUNK_GROUPS);
 
-	if (sendto(ctx->igw_ctrl_sock, (const char *)buf, (int)len, 0,
-		   (const struct sockaddr *)&ctx->ref_ctrl_addr[ctx->active_ref],
-		   sizeof(ctx->ref_ctrl_addr[ctx->active_ref])) == SOCKET_ERROR)
-		ctx->stats.tx_errors++;
-	else
-		gp_debug("hb sent: ref=%d seq=%u groups=%u",
-			 ctx->active_ref, msg.seq, msg.group_count);
+	for (c = 0; c < chunk_total; c++) {
+		struct gp_ctrl_msg msg;
+		uint8_t buf[GP_CTRL_HDR_LEN +
+			    GP_CTRL_CHUNK_GROUPS * GP_CTRL_GROUP_ENTRY_LEN];
+		uint16_t off = (uint16_t)(c * GP_CTRL_CHUNK_GROUPS);
+		uint16_t rem = (total > off) ? (uint16_t)(total - off) : 0U;
+		uint16_t cnt = (rem > GP_CTRL_CHUNK_GROUPS) ?
+			(uint16_t)GP_CTRL_CHUNK_GROUPS : rem;
+		size_t len;
 
+		memset(&msg, 0, sizeof(msg));
+		msg.cluster_id = ctx->cfg->cluster_id;
+		msg.gw_id = ctx->gateway_id;
+		msg.seq = seq;
+		msg.data_port = ctx->igw_data_port;
+		msg.type = GP_CTRL_HB;
+		msg.chunk_idx = c;
+		msg.chunk_total = chunk_total;
+		msg.group_count = cnt;
+		if (cnt > 0)
+			memcpy(msg.groups, &all[off],
+			       cnt * sizeof(struct gp_group_key));
+
+		len = gp_encode_ctrl(buf, sizeof(buf), &msg);
+		if (len == 0)
+			continue;
+
+		if (sendto(ctx->igw_ctrl_sock, (const char *)buf, (int)len, 0,
+			   (const struct sockaddr *)&ctx->ref_ctrl_addr[ctx->active_ref],
+			   sizeof(ctx->ref_ctrl_addr[ctx->active_ref])) == SOCKET_ERROR)
+			ctx->stats.tx_errors++;
+	}
+
+	gp_debug("hb sent: ref=%d seq=%u groups=%u chunks=%u",
+		 ctx->active_ref, seq, total, chunk_total);
 	ctx->hb_inflight = true;
 }
 
@@ -191,21 +340,28 @@ static void handle_hb_timer(struct win_gw_ctx *ctx)
 
 	if (ctx->hb_inflight) {
 		ctx->missed_acks++;
-		if (ctx->missed_acks >= ctx->cfg->hb_miss_limit &&
-		    ctx->cfg->reflectors[1].configured) {
-			int next = ctx->active_ref ^ 1;
-			char ip_str[INET_ADDRSTRLEN];
+		if (ctx->missed_acks >= ctx->cfg->hb_miss_limit) {
+			if (ctx->cfg->reflectors[1].configured) {
+				int next = ctx->active_ref ^ 1;
+				char ip_str[INET_ADDRSTRLEN];
 
-			inet_ntop(AF_INET, &ctx->ref_data_addr[next].sin_addr,
-				  ip_str, sizeof(ip_str));
-			gp_warn("reflector[%d] missed %u heartbeats; "
-				"failing over to reflector[%d] (%s:%u)",
-				ctx->active_ref, ctx->missed_acks, next,
-				ip_str,
-				ntohs(ctx->ref_data_addr[next].sin_port));
-			ctx->active_ref = next;
-			ctx->missed_acks = 0;
-			ctx->stats.failovers++;
+				(void)resolve_reflector_slot(ctx, next);
+				inet_ntop(AF_INET,
+					  &ctx->ref_data_addr[next].sin_addr,
+					  ip_str, sizeof(ip_str));
+				gp_warn("reflector[%d] missed %u heartbeats; "
+					"failing over to reflector[%d] (%s:%u)",
+					ctx->active_ref, ctx->missed_acks, next,
+					ip_str,
+					ntohs(ctx->ref_data_addr[next].sin_port));
+				ctx->active_ref = next;
+				ctx->missed_acks = 0;
+				ctx->stats.failovers++;
+			} else {
+				(void)resolve_reflector_slot(ctx,
+							     ctx->active_ref);
+				ctx->missed_acks = 0;
+			}
 		}
 	}
 
@@ -214,12 +370,13 @@ static void handle_hb_timer(struct win_gw_ctx *ctx)
 
 static void handle_igw_ctrl(struct win_gw_ctx *ctx)
 {
-	uint8_t buf[GP_CTRL_HDR_LEN + GP_MAX_GROUPS * 2U];
+	uint8_t buf[GP_CTRL_BUF_MAX];
 	struct sockaddr_in src;
 	int slen;
 	int n;
+	unsigned int budget;
 
-	for (;;) {
+	for (budget = 0; budget < GW_MAX_DRAIN; budget++) {
 		struct gp_ctrl_msg msg;
 
 		slen = sizeof(src);
@@ -236,7 +393,8 @@ static void handle_igw_ctrl(struct win_gw_ctx *ctx)
 			break;
 		}
 
-		if (!gp_sockaddr_eq(&src,
+		if (!ctx->ref_resolved[ctx->active_ref] ||
+		    !gp_sockaddr_eq(&src,
 				    &ctx->ref_ctrl_addr[ctx->active_ref])) {
 			ctx->stats.bad_src_drops++;
 			continue;
@@ -245,9 +403,22 @@ static void handle_igw_ctrl(struct win_gw_ctx *ctx)
 		    msg.type != GP_CTRL_HB_ACK)
 			continue;
 		if (msg.cluster_id != ctx->cfg->cluster_id ||
-		    msg.gw_id != ctx->cfg->gateway_id) {
+		    msg.gw_id != ctx->gateway_id) {
 			ctx->stats.bad_cluster_drops++;
 			continue;
+		}
+
+		if ((msg.flags & GP_CTRL_FLAG_DATA_EP) != 0 &&
+		    msg.group_count >= 1 &&
+		    msg.groups[0].ip != 0 && msg.groups[0].port != 0) {
+			struct sockaddr_in *la =
+				&ctx->ref_learned_data_addr[ctx->active_ref];
+
+			memset(la, 0, sizeof(*la));
+			la->sin_family = AF_INET;
+			la->sin_addr.s_addr = htonl(msg.groups[0].ip);
+			la->sin_port = htons(msg.groups[0].port);
+			ctx->ref_learned_data[ctx->active_ref] = true;
 		}
 
 		ctx->missed_acks = 0;
@@ -259,11 +430,16 @@ static void handle_igw_ctrl(struct win_gw_ctx *ctx)
 static bool is_configured_reflector_data(const struct win_gw_ctx *ctx,
 					 const struct sockaddr_in *src)
 {
-	if (gp_sockaddr_eq(src, &ctx->ref_data_addr[0]))
-		return true;
-	if (ctx->cfg->reflectors[1].configured &&
-	    gp_sockaddr_eq(src, &ctx->ref_data_addr[1]))
-		return true;
+	int slot;
+
+	for (slot = 0; slot < 2; slot++) {
+		if (ctx->ref_resolved[slot] &&
+		    gp_sockaddr_eq(src, &ctx->ref_data_addr[slot]))
+			return true;
+		if (ctx->ref_learned_data[slot] &&
+		    gp_sockaddr_eq(src, &ctx->ref_learned_data_addr[slot]))
+			return true;
+	}
 	return false;
 }
 
@@ -308,9 +484,11 @@ static void handle_igw_data(struct win_gw_ctx *ctx)
 	struct sockaddr_in src;
 	int slen;
 	int n;
+	unsigned int budget;
 
-	for (;;) {
+	for (budget = 0; budget < GW_MAX_DRAIN; budget++) {
 		struct gp_data_hdr hdr;
+		struct gp_group_key key;
 		const uint8_t *payload = NULL;
 		struct win_group_state *g;
 
@@ -334,14 +512,15 @@ static void handle_igw_data(struct win_gw_ctx *ctx)
 			continue;
 		}
 
-		if (gp_decode_data(ctx->rx_buf, (size_t)n, &hdr, &payload) < 0)
+		if (gp_decode_data(ctx->rx_buf, (size_t)n, &hdr, &payload) < 0 ||
+		    hdr.is_l3)
 			continue;
 
 		if (hdr.cluster_id != ctx->cfg->cluster_id) {
 			ctx->stats.bad_cluster_drops++;
 			continue;
 		}
-		if (hdr.sender_id == ctx->cfg->gateway_id) {
+		if (hdr.sender_id == ctx->gateway_id) {
 			ctx->stats.loop_drops++;
 			continue;
 		}
@@ -350,13 +529,16 @@ static void handle_igw_data(struct win_gw_ctx *ctx)
 			continue;
 		}
 
-		g = find_group_by_port(ctx, hdr.group_port);
+		key.ip = hdr.group_ip;
+		key.port = hdr.group_port;
+		g = find_group_by_key(ctx, key);
 		if (!g)
 			continue;
 
 		ctx->stats.igw_rx_pkts++;
-		gp_trace("igw rx -> local: sender=%u group=%u len=%u",
-			 hdr.sender_id, hdr.group_port, hdr.payload_len);
+		gp_trace("igw rx -> local: sender=%u group=%08x:%u len=%u",
+			 hdr.sender_id, hdr.group_ip, hdr.group_port,
+			 hdr.payload_len);
 
 		if (ctx->cfg->role == GP_ROLE_NODE)
 			deliver_local_node(ctx, g, payload, hdr.payload_len,
@@ -366,16 +548,23 @@ static void handle_igw_data(struct win_gw_ctx *ctx)
 	}
 }
 
-static void forward_to_reflector(struct win_gw_ctx *ctx, uint16_t group_port,
+static void forward_to_reflector(struct win_gw_ctx *ctx,
+				 struct gp_group_key key,
 				 const uint8_t *payload, size_t len)
 {
 	struct gp_data_hdr hdr;
 	size_t frame_len;
 
+	if (!ctx->ref_resolved[ctx->active_ref])
+		return;
+
+	memset(&hdr, 0, sizeof(hdr));
 	hdr.cluster_id = ctx->cfg->cluster_id;
-	hdr.sender_id = ctx->cfg->gateway_id;
-	hdr.group_port = group_port;
+	hdr.sender_id = ctx->gateway_id;
+	hdr.group_ip = key.ip;
+	hdr.group_port = key.port;
 	hdr.payload_len = (uint16_t)len;
+	hdr.is_l3 = false;
 
 	frame_len = gp_encode_data(ctx->frame_buf, sizeof(ctx->frame_buf),
 				   &hdr, payload);
@@ -396,8 +585,9 @@ static void handle_local_rx(struct win_gw_ctx *ctx, struct win_group_state *g)
 	struct sockaddr_in src;
 	int slen;
 	int n;
+	unsigned int budget;
 
-	for (;;) {
+	for (budget = 0; budget < GW_MAX_DRAIN; budget++) {
 		slen = sizeof(src);
 		n = recvfrom(g->rx_sock, (char *)ctx->rx_buf,
 			     (int)sizeof(ctx->rx_buf), 0,
@@ -421,8 +611,8 @@ static void handle_local_rx(struct win_gw_ctx *ctx, struct win_group_state *g)
 		    src.sin_addr.s_addr == ctx->mcast_iface_ip.s_addr &&
 		    ntohs(src.sin_port) == ctx->mcast_tx_port) {
 			ctx->stats.loop_drops++;
-			gp_trace("drop self-loop on group=%u tx_port=%u",
-				 g->cfg->port, ctx->mcast_tx_port);
+			gp_trace("drop self-loop on group=%08x:%u tx_port=%u",
+				 g->key.ip, g->key.port, ctx->mcast_tx_port);
 			continue;
 		}
 
@@ -434,14 +624,14 @@ static void handle_local_rx(struct win_gw_ctx *ctx, struct win_group_state *g)
 		}
 
 		ctx->stats.local_rx_pkts++;
-		gp_trace("local rx -> ref[%d]: group=%u len=%d",
-			 ctx->active_ref, g->cfg->port, n);
+		gp_trace("local rx -> ref[%d]: group=%08x:%u len=%d",
+			 ctx->active_ref, g->key.ip, g->key.port, n);
 
 		if (ctx->cfg->role == GP_ROLE_NODE)
 			deliver_local_node(ctx, g, ctx->rx_buf, (size_t)n,
 					   &src);
 
-		forward_to_reflector(ctx, g->cfg->port, ctx->rx_buf, (size_t)n);
+		forward_to_reflector(ctx, g->key, ctx->rx_buf, (size_t)n);
 	}
 }
 
@@ -452,8 +642,9 @@ static void handle_mem_ctrl(struct win_gw_ctx *ctx)
 	struct sockaddr_in src;
 	int slen;
 	int n;
+	unsigned int budget;
 
-	for (;;) {
+	for (budget = 0; budget < GW_MAX_DRAIN; budget++) {
 		struct gp_mem_msg msg;
 		struct gp_mem_msg ack;
 		struct win_group_state *g;
@@ -548,30 +739,6 @@ static void handle_mem_ctrl(struct win_gw_ctx *ctx)
 	}
 }
 
-static void setup_reflector_addrs(struct win_gw_ctx *ctx)
-{
-	int i;
-
-	for (i = 0; i < 2; i++) {
-		const struct gp_reflector_ep *ep = &ctx->cfg->reflectors[i];
-
-		if (!ep->configured)
-			continue;
-
-		memset(&ctx->ref_data_addr[i], 0,
-		       sizeof(ctx->ref_data_addr[i]));
-		ctx->ref_data_addr[i].sin_family = AF_INET;
-		ctx->ref_data_addr[i].sin_addr = ep->ip;
-		ctx->ref_data_addr[i].sin_port = htons(ep->data_port);
-
-		memset(&ctx->ref_ctrl_addr[i], 0,
-		       sizeof(ctx->ref_ctrl_addr[i]));
-		ctx->ref_ctrl_addr[i].sin_family = AF_INET;
-		ctx->ref_ctrl_addr[i].sin_addr = ep->ip;
-		ctx->ref_ctrl_addr[i].sin_port = htons(ep->ctrl_port);
-	}
-}
-
 static void load_static_members(struct win_gw_ctx *ctx)
 {
 	size_t i;
@@ -604,9 +771,44 @@ static void load_static_members(struct win_gw_ctx *ctx)
 	}
 }
 
-int gp_run_gateway(const struct gp_config *cfg)
+static void win_reload_config(struct win_gw_ctx *ctx)
 {
-	static struct win_gw_ctx ctx;
+	struct gp_config *new_cfg;
+
+	if (ctx->cfg->config_path[0] == '\0')
+		return;
+	new_cfg = calloc(1, sizeof(*new_cfg));
+	if (!new_cfg)
+		return;
+	if (gp_config_load(ctx->cfg->config_path, new_cfg) < 0 ||
+	    new_cfg->role != ctx->cfg->role) {
+		gp_err("Windows reload failed for '%s'; keeping active config",
+		       ctx->cfg->config_path);
+		free(new_cfg);
+		return;
+	}
+	ctx->cfg->cluster_id = new_cfg->cluster_id;
+	ctx->cfg->max_payload = new_cfg->max_payload;
+	ctx->cfg->hb_interval_ms = new_cfg->hb_interval_ms;
+	ctx->cfg->hb_miss_limit = new_cfg->hb_miss_limit;
+	ctx->cfg->log_level = new_cfg->log_level;
+	gp_log_set_level(new_cfg->log_level);
+	ctx->cfg->reflectors[0] = new_cfg->reflectors[0];
+	ctx->cfg->reflectors[1] = new_cfg->reflectors[1];
+	(void)resolve_reflector_slot(ctx, 0);
+	(void)resolve_reflector_slot(ctx, 1);
+	if (ctx->active_ref == 1 && !ctx->cfg->reflectors[1].configured)
+		ctx->active_ref = 0;
+	send_heartbeat(ctx);
+	gp_info("Windows service reloaded config: cluster=%u max_payload=%u log_level=%s",
+		ctx->cfg->cluster_id, ctx->cfg->max_payload,
+		gp_log_level_name(gp_log_get_level()));
+	free(new_cfg);
+}
+
+int gp_run_gateway(struct gp_config *cfg)
+{
+	struct win_gw_ctx *ctx;
 	WSAPOLLFD pfds[GW_MAX_POLLFDS];
 	ULONG nfds = 0;
 	ULONG idx_data = 0;
@@ -617,37 +819,51 @@ int gp_run_gateway(const struct gp_config *cfg)
 	size_t i;
 	int ret = 0;
 
-	memset(&ctx, 0, sizeof(ctx));
-	ctx.cfg = cfg;
-	ctx.igw_data_sock = INVALID_SOCKET;
-	ctx.igw_ctrl_sock = INVALID_SOCKET;
-	ctx.mem_ctrl_sock = INVALID_SOCKET;
-	ctx.mcast_tx_sock = INVALID_SOCKET;
-	for (i = 0; i < GP_MAX_GROUPS; i++)
-		ctx.groups[i].rx_sock = INVALID_SOCKET;
-
-	InterlockedExchange(&win_stop_flag, 0);
-	SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
-
-	setup_reflector_addrs(&ctx);
-
-	ctx.igw_data_sock = gp_win_udp_open_bind(cfg->bind_addr, cfg->data_port,
-						 true, &ctx.igw_data_port);
-	if (ctx.igw_data_sock == INVALID_SOCKET)
+	ctx = calloc(1, sizeof(*ctx));
+	if (!ctx) {
+		gp_err("OOM allocating gateway context");
 		return -1;
+	}
 
-	ctx.igw_ctrl_sock = gp_win_udp_open_bind(cfg->bind_addr, cfg->ctrl_port,
-						 true, NULL);
-	if (ctx.igw_ctrl_sock == INVALID_SOCKET) {
+	ctx->cfg = cfg;
+	ctx->igw_data_sock = INVALID_SOCKET;
+	ctx->igw_ctrl_sock = INVALID_SOCKET;
+	ctx->mem_ctrl_sock = INVALID_SOCKET;
+	ctx->mcast_tx_sock = INVALID_SOCKET;
+	for (i = 0; i < GP_MAX_GROUPS; i++)
+		ctx->groups[i].rx_sock = INVALID_SOCKET;
+
+	gp_win_reset_signals();
+
+	(void)resolve_reflector_slot(ctx, 0);
+	(void)resolve_reflector_slot(ctx, 1);
+
+	if (cfg->auto_gateway_id) {
+		ctx->gateway_id = gp_auto_gateway_id(cfg->gateway_id_file);
+		cfg->gateway_id = ctx->gateway_id;
+	} else {
+		ctx->gateway_id = cfg->gateway_id;
+	}
+
+	ctx->igw_data_sock = gp_win_udp_open_bind(cfg->bind_addr, cfg->data_port,
+						  true, &ctx->igw_data_port);
+	if (ctx->igw_data_sock == INVALID_SOCKET) {
+		ret = -1;
+		goto out;
+	}
+
+	ctx->igw_ctrl_sock = gp_win_udp_open_bind(cfg->bind_addr, cfg->ctrl_port,
+						  true, NULL);
+	if (ctx->igw_ctrl_sock == INVALID_SOCKET) {
 		ret = -1;
 		goto out;
 	}
 
 	if (cfg->role == GP_ROLE_NODE) {
-		ctx.mem_ctrl_sock = gp_win_udp_open_bind(cfg->bind_addr,
-							 cfg->member_ctrl_port,
-							 true, NULL);
-		if (ctx.mem_ctrl_sock == INVALID_SOCKET) {
+		ctx->mem_ctrl_sock = gp_win_udp_open_bind(cfg->bind_addr,
+							  cfg->member_ctrl_port,
+							  true, NULL);
+		if (ctx->mem_ctrl_sock == INVALID_SOCKET) {
 			ret = -1;
 			goto out;
 		}
@@ -656,9 +872,9 @@ int gp_run_gateway(const struct gp_config *cfg)
 		char if_str[INET_ADDRSTRLEN];
 
 		if (cfg->has_mcast_addr) {
-			ctx.mcast_iface_ip = cfg->mcast_addr;
+			ctx->mcast_iface_ip = cfg->mcast_addr;
 		} else if (cfg->role == GP_ROLE_CLOUD) {
-			ctx.mcast_iface_ip.s_addr = htonl(INADDR_LOOPBACK);
+			ctx->mcast_iface_ip.s_addr = htonl(INADDR_LOOPBACK);
 			gp_warn("mcast_addr not set; defaulting to 127.0.0.1 "
 				"(recommended: KM-TEST Loopback Adapter IP "
 				"e.g. mcast_addr = 198.18.0.1)");
@@ -668,66 +884,76 @@ int gp_run_gateway(const struct gp_config *cfg)
 			goto out;
 		}
 
-		ctx.mcast_tx_sock = gp_win_mcast_open_tx(ctx.mcast_iface_ip,
-							 ttl,
-							 &ctx.mcast_tx_port);
-		if (ctx.mcast_tx_sock == INVALID_SOCKET) {
+		ctx->mcast_tx_sock = gp_win_mcast_open_tx(ctx->mcast_iface_ip,
+							  ttl,
+							  &ctx->mcast_tx_port);
+		if (ctx->mcast_tx_sock == INVALID_SOCKET) {
 			ret = -1;
 			goto out;
 		}
 
-		inet_ntop(AF_INET, &ctx.mcast_iface_ip, if_str, sizeof(if_str));
+		inet_ntop(AF_INET, &ctx->mcast_iface_ip, if_str, sizeof(if_str));
 		gp_info("Windows multicast adapter=%s tx_port=%u",
-			if_str, ctx.mcast_tx_port);
+			if_str, ctx->mcast_tx_port);
 	}
 
-	ctx.group_count = cfg->group_count;
+	ctx->group_count = cfg->group_count;
 	for (i = 0; i < cfg->group_count; i++) {
-		struct win_group_state *g = &ctx.groups[i];
+		struct win_group_state *g = &ctx->groups[i];
+		const struct gp_group_cfg *gc = &cfg->groups[i];
 
-		g->cfg = &cfg->groups[i];
+		g->key.ip = ntohl(gc->lan_group.s_addr);
+		g->key.port = gc->port;
+
 		if (cfg->role == GP_ROLE_NODE) {
+			g->members = calloc(GP_MAX_LOCAL_MEMBERS,
+					    sizeof(*g->members));
+			if (!g->members) {
+				gp_err("OOM allocating node member table");
+				ret = -1;
+				goto out;
+			}
 			g->rx_sock = gp_win_udp_open_bind(cfg->bind_addr,
-							  g->cfg->port, true,
+							  gc->port, true,
 							  NULL);
 		} else {
-			g->rx_sock = gp_win_mcast_open_rx(g->cfg->lan_group,
-							  g->cfg->port,
-							  ctx.mcast_iface_ip);
+			g->rx_sock = gp_win_mcast_open_rx(gc->lan_group,
+							  gc->port,
+							  ctx->mcast_iface_ip);
 			memset(&g->mcast_dst, 0, sizeof(g->mcast_dst));
 			g->mcast_dst.sin_family = AF_INET;
-			g->mcast_dst.sin_addr = g->cfg->lan_group;
-			g->mcast_dst.sin_port = htons(g->cfg->port);
+			g->mcast_dst.sin_addr = gc->lan_group;
+			g->mcast_dst.sin_port = htons(gc->port);
 		}
 		if (g->rx_sock == INVALID_SOCKET) {
 			ret = -1;
 			goto out;
 		}
+		win_group_hash_insert(ctx, g->key, (uint16_t)i);
 	}
 
-	load_static_members(&ctx);
+	load_static_members(ctx);
 
-	/* Build WSAPoll descriptor array */
 	idx_data = nfds;
-	pfds[nfds].fd = ctx.igw_data_sock;
+	pfds[nfds].fd = ctx->igw_data_sock;
 	pfds[nfds].events = POLLRDNORM;
 	nfds++;
 
 	idx_ctrl = nfds;
-	pfds[nfds].fd = ctx.igw_ctrl_sock;
+	pfds[nfds].fd = ctx->igw_ctrl_sock;
 	pfds[nfds].events = POLLRDNORM;
 	nfds++;
 
-	if (ctx.mem_ctrl_sock != INVALID_SOCKET) {
+	if (ctx->mem_ctrl_sock != INVALID_SOCKET) {
 		idx_mem = nfds;
-		pfds[nfds].fd = ctx.mem_ctrl_sock;
+		pfds[nfds].fd = ctx->mem_ctrl_sock;
 		pfds[nfds].events = POLLRDNORM;
 		nfds++;
 	}
 
 	idx_groups_start = nfds;
-	for (i = 0; i < ctx.group_count; i++) {
-		pfds[nfds].fd = ctx.groups[i].rx_sock;
+	for (i = 0; i < ctx->group_count; i++) {
+		pfds[nfds].fd = ctx->groups[i].rx_sock;
 		pfds[nfds].events = POLLRDNORM;
 		nfds++;
 	}
@@ -735,20 +961,23 @@ int gp_run_gateway(const struct gp_config *cfg)
 	gp_info("gateway started (win32): role=%s cluster=%u gw=%u "
 		"igw_data_port=%u groups=%zu max_payload=%u hb=%ums "
 		"log_level=%s",
-		gp_role_name(cfg->role), cfg->cluster_id, cfg->gateway_id,
-		ctx.igw_data_port, ctx.group_count, cfg->max_payload,
+		gp_role_name(cfg->role), cfg->cluster_id, ctx->gateway_id,
+		ctx->igw_data_port, ctx->group_count, cfg->max_payload,
 		cfg->hb_interval_ms, gp_log_level_name(gp_log_get_level()));
 
-	send_heartbeat(&ctx);
+	send_heartbeat(ctx);
 	next_hb_ms = gp_now_ms() + cfg->hb_interval_ms;
 
-	while (InterlockedCompareExchange(&win_stop_flag, 0, 0) == 0) {
+	while (!gp_win_is_stopping()) {
 		uint64_t now = gp_now_ms();
 		int timeout_ms;
 		int pr;
 
+		if (gp_win_consume_reload())
+			win_reload_config(ctx);
+
 		if (now >= next_hb_ms) {
-			handle_hb_timer(&ctx);
+			handle_hb_timer(ctx);
 			next_hb_ms = now + cfg->hb_interval_ms;
 			continue;
 		}
@@ -767,34 +996,37 @@ int gp_run_gateway(const struct gp_config *cfg)
 			continue;
 
 		if (pfds[idx_data].revents & POLLRDNORM)
-			handle_igw_data(&ctx);
+			handle_igw_data(ctx);
 		if (pfds[idx_ctrl].revents & POLLRDNORM)
-			handle_igw_ctrl(&ctx);
+			handle_igw_ctrl(ctx);
 		if (idx_mem != (ULONG)-1 &&
 		    (pfds[idx_mem].revents & POLLRDNORM))
-			handle_mem_ctrl(&ctx);
+			handle_mem_ctrl(ctx);
 
-		for (i = 0; i < ctx.group_count; i++) {
+		for (i = 0; i < ctx->group_count; i++) {
 			if (pfds[idx_groups_start + i].revents & POLLRDNORM)
-				handle_local_rx(&ctx, &ctx.groups[i]);
+				handle_local_rx(ctx, &ctx->groups[i]);
 		}
 	}
 
-	log_stats(&ctx);
+	log_stats(ctx);
 
 out:
-	for (i = 0; i < ctx.group_count; i++) {
-		if (ctx.groups[i].rx_sock != INVALID_SOCKET)
-			closesocket(ctx.groups[i].rx_sock);
+	for (i = 0; i < ctx->group_count; i++) {
+		if (ctx->groups[i].rx_sock != INVALID_SOCKET)
+			closesocket(ctx->groups[i].rx_sock);
+		free(ctx->groups[i].members);
+		ctx->groups[i].members = NULL;
 	}
-	if (ctx.mcast_tx_sock != INVALID_SOCKET)
-		closesocket(ctx.mcast_tx_sock);
-	if (ctx.mem_ctrl_sock != INVALID_SOCKET)
-		closesocket(ctx.mem_ctrl_sock);
-	if (ctx.igw_ctrl_sock != INVALID_SOCKET)
-		closesocket(ctx.igw_ctrl_sock);
-	if (ctx.igw_data_sock != INVALID_SOCKET)
-		closesocket(ctx.igw_data_sock);
+	if (ctx->mcast_tx_sock != INVALID_SOCKET)
+		closesocket(ctx->mcast_tx_sock);
+	if (ctx->mem_ctrl_sock != INVALID_SOCKET)
+		closesocket(ctx->mem_ctrl_sock);
+	if (ctx->igw_ctrl_sock != INVALID_SOCKET)
+		closesocket(ctx->igw_ctrl_sock);
+	if (ctx->igw_data_sock != INVALID_SOCKET)
+		closesocket(ctx->igw_data_sock);
+	free(ctx);
 	return ret;
 }
 

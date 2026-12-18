@@ -12,15 +12,22 @@ $ArtBase    = "${artifact_base_url}"
 
 New-Item -ItemType Directory -Force -Path $BinDir, $CfgDir, $LogDir | Out-Null
 
-# 1. Write cloud.conf
-$cloudConf = @"
-role = cloud
+# 1. Write ${gateway_role}.conf
+$gwConf = @"
+role = ${gateway_role}
 cluster_id = ${cluster_id}
 gateway_id = ${gateway_id}
 bind_addr = 0.0.0.0
 data_port = ${data_port}
 ctrl_port = ${ctrl_port}
+%{ if gateway_role == "tun" ~}
+tun_iface = gp0
+tun_addr = auto
+igmp_query_ms = 10000
+%{ else ~}
 mcast_addr = ${mcast_addr}
+group = feed-a ${group_port} ${group_ip}
+%{ endif ~}
 reflector_active = ${reflector_active}:${data_port}:${ctrl_port}
 %{ if reflector_standby != "" ~}
 reflector_standby = ${reflector_standby}:${data_port}:${ctrl_port}
@@ -29,16 +36,33 @@ max_payload = 1350
 hb_interval_ms = 1000
 hb_miss_limit = 3
 log_level = ${log_level}
-group = feed-a ${group_port} ${group_ip}
 "@
-Set-Content -Path "$CfgDir\cloud.conf" -Value $cloudConf -Encoding Ascii
+Set-Content -Path "$CfgDir\${gateway_role}.conf" -Value $gwConf -Encoding Ascii
 
 # 2. Download prebuilt Windows binaries when artifact_base_url is set
 if ($ArtBase -ne "") {
     Invoke-WebRequest -Uri "$ArtBase/group-plane.exe" -OutFile "$BinDir\group-plane.exe" -UseBasicParsing
     Invoke-WebRequest -Uri "$ArtBase/mcast-dummy-driver.exe" -OutFile "$BinDir\mcast-dummy-driver.exe" -UseBasicParsing
+%{ if gateway_role == "tun" ~}
+    Invoke-WebRequest -Uri "$ArtBase/wintun.dll" -OutFile "$BinDir\wintun.dll" -UseBasicParsing
+%{ endif ~}
 }
 
+%{ if gateway_role == "tun" ~}
+# 3. Block outbound non-link-local multicast (224.0.1.0-239.255.255.255) on cloud NICs
+$rulePrefix = "GroupPlane-Block-Outbound-Mcast-CloudNIC"
+Remove-NetFirewallRule -DisplayName "$rulePrefix-*" -ErrorAction SilentlyContinue
+Get-NetAdapter | Where-Object { $_.Name -ne "gp0" -and $_.Status -eq "Up" } | ForEach-Object {
+    New-NetFirewallRule `
+        -DisplayName "$rulePrefix-$($_.Name)" `
+        -Direction Outbound `
+        -Action Block `
+        -Protocol UDP `
+        -RemoteAddress 224.0.1.0-239.255.255.255 `
+        -InterfaceAlias $_.Name | Out-Null
+}
+$DummyIface = "0.0.0.0"
+%{ else ~}
 # 3. Ensure Microsoft KM-TEST Loopback Adapter exists (install via LoopbackAdapter module if missing)
 $adapter = Get-NetAdapter -ErrorAction SilentlyContinue |
     Where-Object { $_.InterfaceDescription -like "*KM-TEST Loopback*" -or $_.Name -eq $LoopAlias } |
@@ -76,6 +100,8 @@ Get-NetAdapter | Where-Object { $_.ifIndex -ne $ifIndex -and $_.Status -eq "Up" 
         -RemoteAddress 239.0.0.0/8 `
         -InterfaceAlias $_.Name | Out-Null
 }
+$DummyIface = $LoopbackIP
+%{ endif ~}
 
 # Allow inter-gateway unicast UDP 7000/7001 inbound from reflector
 Remove-NetFirewallRule -DisplayName "GroupPlane-Unicast-In" -ErrorAction SilentlyContinue
@@ -88,10 +114,10 @@ New-NetFirewallRule `
 
 # 5. Register and start GroupPlane Windows Service (if binary is present)
 if (Test-Path "$BinDir\group-plane.exe") {
-    & "$BinDir\group-plane.exe" -t -c "$CfgDir\cloud.conf"
+    & "$BinDir\group-plane.exe" -t -c "$CfgDir\${gateway_role}.conf"
     if ($LASTEXITCODE -ne 0) { throw "group-plane.exe config validation failed" }
 
-    $binArg = "`"$BinDir\group-plane.exe`" --service -c `"$CfgDir\cloud.conf`""
+    $binArg = "`"$BinDir\group-plane.exe`" --service -c `"$CfgDir\${gateway_role}.conf`""
     if (Get-Service -Name "GroupPlane" -ErrorAction SilentlyContinue) {
         Stop-Service -Name "GroupPlane" -Force -ErrorAction SilentlyContinue
         & sc.exe config GroupPlane binPath= $binArg start= auto | Out-Null
@@ -104,7 +130,7 @@ if (Test-Path "$BinDir\group-plane.exe") {
 # 6. Register and start mcast-dummy-driver.exe as a background Scheduled Task at startup
 if (Test-Path "$BinDir\mcast-dummy-driver.exe") {
     $taskName = "GroupPlaneDummyDriver"
-    $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"`"$BinDir\mcast-dummy-driver.exe`" -g ${group_ip} -p ${group_port} -i $LoopbackIP -n ${node_name} -t 1000 -l ${log_level} >> `"$LogDir\dummy-driver.log`" 2>&1`""
+    $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"`"$BinDir\mcast-dummy-driver.exe`" -g ${group_ip} -p ${group_port} -i $DummyIface -n ${node_name} -t 1000 -l ${log_level} >> `"$LogDir\dummy-driver.log`" 2>&1`""
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -RunLevel Highest
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Force | Out-Null

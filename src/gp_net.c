@@ -4,8 +4,12 @@
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netdb.h>
 #include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/timerfd.h>
@@ -54,6 +58,172 @@ uint64_t gp_now_ms(void)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (uint64_t)ts.tv_sec * 1000ULL +
 	       (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+int gp_resolve_ipv4(const char *host, struct in_addr *out)
+{
+	struct addrinfo hints;
+	struct addrinfo *res = NULL;
+	struct addrinfo *it;
+	int rc;
+
+	if (!host || !out || host[0] == '\0')
+		return -EINVAL;
+
+	if (inet_pton(AF_INET, host, out) == 1)
+		return 0;
+
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_DGRAM;
+
+	rc = getaddrinfo(host, NULL, &hints, &res);
+	if (rc != 0) {
+		gp_warn("DNS resolve failed for '%s': %s",
+			host, gai_strerror(rc));
+		return -EHOSTUNREACH;
+	}
+
+	for (it = res; it != NULL; it = it->ai_next) {
+		if (it->ai_family == AF_INET && it->ai_addr) {
+			const struct sockaddr_in *sin =
+				(const struct sockaddr_in *)it->ai_addr;
+
+			*out = sin->sin_addr;
+			freeaddrinfo(res);
+			return 0;
+		}
+	}
+
+	freeaddrinfo(res);
+	return -EHOSTUNREACH;
+}
+
+static uint32_t fnv1a_32(const uint8_t *data, size_t len)
+{
+	uint32_t h = 2166136261U;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		h ^= data[i];
+		h *= 16777619U;
+	}
+	return h;
+}
+
+int gp_route_src_ipv4(struct in_addr dst, struct in_addr *src_out)
+{
+	int fd;
+	struct sockaddr_in sa;
+	struct sockaddr_in local;
+	socklen_t slen = sizeof(local);
+
+	if (!src_out || dst.s_addr == 0)
+		return -EINVAL;
+
+	fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return -errno;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_addr = dst;
+	sa.sin_port = htons(GP_DEFAULT_CTRL_PORT);
+
+	if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0 ||
+	    getsockname(fd, (struct sockaddr *)&local, &slen) < 0) {
+		int saved = errno;
+
+		close(fd);
+		return -saved;
+	}
+
+	close(fd);
+	*src_out = local.sin_addr;
+	return 0;
+}
+
+static bool load_id_file(const char *path, uint32_t *out)
+{
+	FILE *fp;
+	unsigned long long v = 0;
+
+	if (!path || path[0] == '\0')
+		return false;
+	fp = fopen(path, "r");
+	if (!fp)
+		return false;
+	if (fscanf(fp, "%llu", &v) == 1 && v > 0 && v <= 0xffffffffULL) {
+		*out = (uint32_t)v;
+		fclose(fp);
+		return true;
+	}
+	fclose(fp);
+	return false;
+}
+
+static void save_id_file(const char *path, uint32_t id)
+{
+	char tmp[GP_PATH_MAX + 8];
+	FILE *fp;
+
+	if (!path || path[0] == '\0')
+		return;
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	fp = fopen(tmp, "w");
+	if (!fp) {
+		gp_warn("could not write gateway_id_file '%s': %s",
+			path, strerror(errno));
+		return;
+	}
+	fprintf(fp, "%u\n", id);
+	if (fclose(fp) != 0 || rename(tmp, path) < 0) {
+		gp_warn("could not persist gateway_id_file '%s': %s",
+			path, strerror(errno));
+		unlink(tmp);
+	}
+}
+
+uint32_t gp_auto_gateway_id(const char *id_file)
+{
+	uint32_t id = 0;
+	ssize_t n;
+
+	if (load_id_file(id_file, &id))
+		return id;
+
+	/*
+	 * Cryptographically random nonzero 32-bit instance ID (FM-08):
+	 * prevents collisions between co-located daemons, hostNetwork pods,
+	 * and NATed sites with overlapping RFC1918 subnets.
+	 */
+	n = getrandom(&id, sizeof(id), 0);
+	if (n != (ssize_t)sizeof(id)) {
+		int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+
+		if (fd >= 0) {
+			n = read(fd, &id, sizeof(id));
+			close(fd);
+		}
+	}
+
+	if (n != (ssize_t)sizeof(id) || id == 0) {
+		char hbuf[256];
+		struct timespec ts;
+		uint32_t h;
+
+		memset(hbuf, 0, sizeof(hbuf));
+		if (gethostname(hbuf, sizeof(hbuf) - 1) != 0)
+			strcpy(hbuf, "group-plane");
+		clock_gettime(CLOCK_MONOTONIC, &ts);
+		h = fnv1a_32((const uint8_t *)hbuf, strlen(hbuf));
+		h ^= (uint32_t)getpid() * 2654435761U;
+		h ^= (uint32_t)ts.tv_nsec;
+		id = (h == 0) ? 1U : h;
+	}
+
+	save_id_file(id_file, id);
+	return id;
 }
 
 int gp_udp_open_bind(struct in_addr addr, uint16_t port, bool reuse_addr,
@@ -255,16 +425,12 @@ int gp_iface_info(const char *ifname, struct in_addr *ip_out,
 	return 0;
 }
 
-int gp_timerfd_create_ms(uint32_t interval_ms)
+int gp_timerfd_set_ms(int fd, uint32_t interval_ms)
 {
 	struct itimerspec its;
-	int fd;
 
-	fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-	if (fd < 0) {
-		gp_err("timerfd_create failed: %s", strerror(errno));
-		return -errno;
-	}
+	if (interval_ms == 0)
+		interval_ms = 50U;
 
 	memset(&its, 0, sizeof(its));
 	its.it_interval.tv_sec = interval_ms / 1000U;
@@ -272,11 +438,27 @@ int gp_timerfd_create_ms(uint32_t interval_ms)
 	its.it_value = its.it_interval;
 
 	if (timerfd_settime(fd, 0, &its, NULL) < 0) {
-		int saved = errno;
+		gp_err("timerfd_settime failed: %s", strerror(errno));
+		return -errno;
+	}
+	return 0;
+}
 
-		gp_err("timerfd_settime failed: %s", strerror(saved));
+int gp_timerfd_create_ms(uint32_t interval_ms)
+{
+	int fd;
+	int rc;
+
+	fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+	if (fd < 0) {
+		gp_err("timerfd_create failed: %s", strerror(errno));
+		return -errno;
+	}
+
+	rc = gp_timerfd_set_ms(fd, interval_ms);
+	if (rc < 0) {
 		close(fd);
-		return -saved;
+		return rc;
 	}
 
 	return fd;
@@ -290,6 +472,7 @@ int gp_signalfd_create(void)
 	sigemptyset(&mask);
 	sigaddset(&mask, SIGINT);
 	sigaddset(&mask, SIGTERM);
+	sigaddset(&mask, SIGHUP);
 	sigaddset(&mask, SIGUSR1);
 	sigaddset(&mask, SIGUSR2);
 

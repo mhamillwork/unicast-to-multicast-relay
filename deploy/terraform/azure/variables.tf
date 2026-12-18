@@ -116,6 +116,12 @@ variable "repo_branch" {
   default     = "main"
 }
 
+variable "gateway_role" {
+  description = "Gateway mode for dummy VMs: cloud (L4 loopback) or tun (L3 gp0 TUN/Wintun)"
+  type        = string
+  default     = "cloud"
+}
+
 variable "artifact_base_url" {
   description = "Optional HTTPS base URL hosting prebuilt group-plane(.exe) and mcast-dummy-driver(.exe)"
   type        = string

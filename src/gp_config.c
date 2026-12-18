@@ -5,6 +5,7 @@
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
+#include <strings.h>
 #endif
 #include <ctype.h>
 #include <errno.h>
@@ -15,6 +16,17 @@
 #include "gp_config.h"
 #include "gp_log.h"
 #include "gp_net.h"
+
+static bool str_eq_ci(const char *a, const char *b)
+{
+	while (*a && *b) {
+		if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+			return false;
+		a++;
+		b++;
+	}
+	return *a == '\0' && *b == '\0';
+}
 
 static char *trim(char *s)
 {
@@ -50,6 +62,21 @@ static int parse_u32(const char *s, uint32_t *out)
 	return 0;
 }
 
+static int parse_bool(const char *s, bool *out)
+{
+	if (str_eq_ci(s, "true") || str_eq_ci(s, "yes") ||
+	    str_eq_ci(s, "on") || strcmp(s, "1") == 0) {
+		*out = true;
+		return 0;
+	}
+	if (str_eq_ci(s, "false") || str_eq_ci(s, "no") ||
+	    str_eq_ci(s, "off") || strcmp(s, "0") == 0) {
+		*out = false;
+		return 0;
+	}
+	return -1;
+}
+
 static int parse_port(const char *s, bool allow_zero, uint16_t *out)
 {
 	uint32_t v;
@@ -63,9 +90,28 @@ static int parse_port(const char *s, bool allow_zero, uint16_t *out)
 	return 0;
 }
 
+static bool valid_hostname(const char *s)
+{
+	size_t len;
+	size_t i;
+
+	if (!s || *s == '\0')
+		return false;
+	len = strlen(s);
+	if (len >= GP_HOST_MAX)
+		return false;
+	for (i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+
+		if (!(isalnum(c) || c == '.' || c == '-' || c == '_'))
+			return false;
+	}
+	return true;
+}
+
 static int parse_reflector_ep(const char *val, struct gp_reflector_ep *ep)
 {
-	char buf[128];
+	char buf[GP_HOST_MAX + 32];
 	char *c1;
 	char *c2;
 
@@ -73,6 +119,7 @@ static int parse_reflector_ep(const char *val, struct gp_reflector_ep *ep)
 		return -1;
 	strcpy(buf, val);
 
+	memset(ep, 0, sizeof(*ep));
 	ep->data_port = GP_DEFAULT_DATA_PORT;
 	ep->ctrl_port = GP_DEFAULT_CTRL_PORT;
 
@@ -89,8 +136,12 @@ static int parse_reflector_ep(const char *val, struct gp_reflector_ep *ep)
 			return -1;
 	}
 
-	if (inet_pton(AF_INET, buf, &ep->ip) != 1)
+	if (!valid_hostname(buf))
 		return -1;
+
+	strcpy(ep->host, buf);
+	if (inet_pton(AF_INET, buf, &ep->ip) == 1)
+		ep->has_ip = true;
 
 	ep->configured = true;
 	return 0;
@@ -109,7 +160,7 @@ static int parse_group(const char *val, struct gp_group_cfg *g)
 
 	memset(g, 0, sizeof(*g));
 	snprintf(g->name, sizeof(g->name), "%s", name);
-	if (parse_port(port_str, false, &g->port) < 0)
+	if (parse_port(port_str, (n == 3), &g->port) < 0)
 		return -1;
 
 	if (n == 3) {
@@ -156,6 +207,8 @@ void gp_config_init(struct gp_config *cfg)
 	cfg->ctrl_port = GP_DEFAULT_CTRL_PORT;
 	cfg->member_ctrl_port = GP_DEFAULT_MEM_PORT;
 	cfg->lan_ttl = 1;
+	strcpy(cfg->tun_iface, "gp0");
+	cfg->igmp_query_ms = GP_DEFAULT_IGMP_QUERY_MS;
 	cfg->max_payload = GP_DEFAULT_MAX_PAYLOAD;
 	cfg->hb_interval_ms = GP_DEFAULT_HB_MS;
 	cfg->hb_miss_limit = GP_DEFAULT_HB_MISS;
@@ -173,6 +226,8 @@ const char *gp_role_name(enum gp_role role)
 		return "cloud";
 	case GP_ROLE_LAN:
 		return "lan";
+	case GP_ROLE_TUN:
+		return "tun";
 	default:
 		return "none";
 	}
@@ -196,6 +251,10 @@ static int parse_role(const char *val, enum gp_role *out)
 		*out = GP_ROLE_LAN;
 		return 0;
 	}
+	if (strcmp(val, "tun") == 0) {
+		*out = GP_ROLE_TUN;
+		return 0;
+	}
 	return -1;
 }
 
@@ -209,6 +268,7 @@ int gp_config_load(const char *path, struct gp_config *cfg)
 		return -EINVAL;
 
 	gp_config_init(cfg);
+	snprintf(cfg->config_path, sizeof(cfg->config_path), "%s", path);
 
 	fp = fopen(path, "r");
 	if (!fp) {
@@ -246,11 +306,28 @@ int gp_config_load(const char *path, struct gp_config *cfg)
 			if (parse_role(val, &cfg->role) < 0)
 				goto err_val;
 		} else if (strcmp(key, "cluster_id") == 0) {
-			if (parse_u32(val, &cfg->cluster_id) < 0)
-				goto err_val;
+			if (str_eq_ci(val, "any") || strcmp(val, "*") == 0) {
+				cfg->any_cluster = true;
+				cfg->cluster_id = 0;
+			} else {
+				cfg->any_cluster = false;
+				if (parse_u32(val, &cfg->cluster_id) < 0)
+					goto err_val;
+			}
 		} else if (strcmp(key, "gateway_id") == 0) {
-			if (parse_u32(val, &cfg->gateway_id) < 0)
+			if (str_eq_ci(val, "auto")) {
+				cfg->auto_gateway_id = true;
+				cfg->gateway_id = 0;
+			} else {
+				cfg->auto_gateway_id = false;
+				if (parse_u32(val, &cfg->gateway_id) < 0)
+					goto err_val;
+			}
+		} else if (strcmp(key, "gateway_id_file") == 0) {
+			if (val[0] == '\0' ||
+			    strlen(val) >= sizeof(cfg->gateway_id_file))
 				goto err_val;
+			strcpy(cfg->gateway_id_file, val);
 		} else if (strcmp(key, "bind_addr") == 0) {
 			if (inet_pton(AF_INET, val, &cfg->bind_addr) != 1)
 				goto err_val;
@@ -285,6 +362,28 @@ int gp_config_load(const char *path, struct gp_config *cfg)
 			if (parse_u32(val, &ttl) < 0 || ttl == 0 || ttl > 255U)
 				goto err_val;
 			cfg->lan_ttl = (uint8_t)ttl;
+		} else if (strcmp(key, "tun_iface") == 0) {
+			if (val[0] == '\0' ||
+			    strlen(val) >= sizeof(cfg->tun_iface))
+				goto err_val;
+			strcpy(cfg->tun_iface, val);
+		} else if (strcmp(key, "tun_addr") == 0) {
+			if (str_eq_ci(val, "auto")) {
+				cfg->has_tun_addr = false;
+				cfg->tun_addr.s_addr = 0;
+			} else {
+				if (inet_pton(AF_INET, val, &cfg->tun_addr) != 1)
+					goto err_val;
+				if (gp_is_multicast_ipv4(cfg->tun_addr) ||
+				    cfg->tun_addr.s_addr == 0)
+					goto err_val;
+				cfg->has_tun_addr = true;
+			}
+		} else if (strcmp(key, "igmp_query_ms") == 0) {
+			if (parse_u32(val, &cfg->igmp_query_ms) < 0 ||
+			    cfg->igmp_query_ms < 1000U ||
+			    cfg->igmp_query_ms > 300000U)
+				goto err_val;
 		} else if (strcmp(key, "max_payload") == 0) {
 			uint32_t mp;
 
@@ -304,6 +403,12 @@ int gp_config_load(const char *path, struct gp_config *cfg)
 				goto err_val;
 		} else if (strcmp(key, "log_level") == 0) {
 			if (gp_log_parse_level(val, &cfg->log_level) < 0)
+				goto err_val;
+		} else if (strcmp(key, "auto_discover") == 0) {
+			if (parse_bool(val, &cfg->auto_discover) < 0)
+				goto err_val;
+		} else if (strcmp(key, "advertise_active_only") == 0) {
+			if (parse_bool(val, &cfg->advertise_active_only) < 0)
 				goto err_val;
 		} else if (strcmp(key, "group") == 0) {
 			if (cfg->group_count >= GP_MAX_GROUPS) {
@@ -353,15 +458,15 @@ int gp_config_validate(const struct gp_config *cfg)
 		return -EINVAL;
 
 	if (cfg->role == GP_ROLE_NONE) {
-		gp_err("config: 'role' is required (reflector|node|cloud|lan)");
-		return -EINVAL;
-	}
-	if (cfg->cluster_id == 0) {
-		gp_err("config: 'cluster_id' must be nonzero");
+		gp_err("config: 'role' is required (reflector|node|cloud|lan|tun)");
 		return -EINVAL;
 	}
 
 	if (cfg->role == GP_ROLE_REFLECTOR) {
+		if (!cfg->any_cluster && cfg->cluster_id == 0) {
+			gp_err("config: 'cluster_id' must be nonzero or 'any'");
+			return -EINVAL;
+		}
 		if (cfg->data_port == 0 || cfg->ctrl_port == 0) {
 			gp_err("config: reflector requires nonzero data_port and ctrl_port");
 			return -EINVAL;
@@ -373,9 +478,14 @@ int gp_config_validate(const struct gp_config *cfg)
 		return 0;
 	}
 
-	/* Gateway roles: node, cloud, lan */
-	if (cfg->gateway_id == 0) {
-		gp_err("config: 'gateway_id' must be nonzero for %s role",
+	/* Gateway roles: node, cloud, lan, tun */
+	if (cfg->any_cluster || cfg->cluster_id == 0) {
+		gp_err("config: 'cluster_id' must be nonzero for %s role",
+		       gp_role_name(cfg->role));
+		return -EINVAL;
+	}
+	if (!cfg->auto_gateway_id && cfg->gateway_id == 0) {
+		gp_err("config: 'gateway_id' must be nonzero or 'auto' for %s role",
 		       gp_role_name(cfg->role));
 		return -EINVAL;
 	}
@@ -383,9 +493,35 @@ int gp_config_validate(const struct gp_config *cfg)
 		gp_err("config: 'reflector_active' is required");
 		return -EINVAL;
 	}
-	if (cfg->group_count == 0) {
-		gp_err("config: at least one 'group' is required");
-		return -EINVAL;
+	if (cfg->role == GP_ROLE_TUN) {
+		if (cfg->tun_iface[0] == '\0' ||
+		    strcmp(cfg->tun_iface, "lo") == 0) {
+			gp_err("config: 'tun_iface' must be a non-loopback name (e.g. gp0)");
+			return -EINVAL;
+		}
+	} else {
+		if (cfg->role == GP_ROLE_NODE && cfg->auto_discover) {
+			gp_err("config: 'auto_discover' is only supported in cloud or lan mode");
+			return -EINVAL;
+		}
+#ifdef _WIN32
+		if ((cfg->role == GP_ROLE_CLOUD || cfg->role == GP_ROLE_LAN) &&
+		    cfg->auto_discover && cfg->group_count == 0) {
+			gp_err("config: auto_discover is not supported in Windows L4 %s mode; "
+			       "configure static 'group =' entries or use 'role = tun'",
+			       gp_role_name(cfg->role));
+			return -EINVAL;
+		}
+		if ((cfg->role == GP_ROLE_CLOUD || cfg->role == GP_ROLE_LAN) &&
+		    (cfg->auto_discover || cfg->advertise_active_only)) {
+			gp_warn("config: auto_discover/advertise_active_only are no-ops "
+				"in Windows L4 mode (use 'role = tun' for IGMP discovery)");
+		}
+#endif
+		if (cfg->group_count == 0 && !cfg->auto_discover) {
+			gp_err("config: at least one 'group' is required (or set auto_discover = true)");
+			return -EINVAL;
+		}
 	}
 	if (cfg->role == GP_ROLE_LAN &&
 	    cfg->lan_iface[0] == '\0' && !cfg->has_mcast_addr) {
@@ -400,9 +536,15 @@ int gp_config_validate(const struct gp_config *cfg)
 	for (i = 0; i < cfg->group_count; i++) {
 		const struct gp_group_cfg *g = &cfg->groups[i];
 
-		if ((cfg->role == GP_ROLE_CLOUD || cfg->role == GP_ROLE_LAN) &&
+		if (cfg->role != GP_ROLE_TUN && g->port == 0) {
+			gp_err("config: group '%s' requires a nonzero port in %s mode",
+			       g->name, gp_role_name(cfg->role));
+			return -EINVAL;
+		}
+		if ((cfg->role == GP_ROLE_CLOUD || cfg->role == GP_ROLE_LAN ||
+		     cfg->role == GP_ROLE_TUN) &&
 		    !gp_is_multicast_ipv4(g->lan_group)) {
-			gp_err("config: group '%s' requires a 239.x.x.x address in %s mode",
+			gp_err("config: group '%s' requires a multicast IP in %s mode",
 			       g->name, gp_role_name(cfg->role));
 			return -EINVAL;
 		}
@@ -414,9 +556,23 @@ int gp_config_validate(const struct gp_config *cfg)
 			return -EINVAL;
 		}
 		for (j = i + 1; j < cfg->group_count; j++) {
-			if (g->port == cfg->groups[j].port) {
-				gp_err("config: duplicate group port %u",
-				       g->port);
+			const struct gp_group_cfg *o = &cfg->groups[j];
+			uint32_t g_ip = (cfg->role == GP_ROLE_NODE) ?
+				0U : g->lan_group.s_addr;
+			uint32_t o_ip = (cfg->role == GP_ROLE_NODE) ?
+				0U : o->lan_group.s_addr;
+			uint16_t g_port = (cfg->role == GP_ROLE_TUN) ?
+				0U : g->port;
+			uint16_t o_port = (cfg->role == GP_ROLE_TUN) ?
+				0U : o->port;
+
+			if (g_ip == o_ip && g_port == o_port) {
+				char ip_str[INET_ADDRSTRLEN];
+
+				inet_ntop(AF_INET, &g->lan_group,
+					  ip_str, sizeof(ip_str));
+				gp_err("config: duplicate group (%s:%u)",
+				       ip_str, g_port);
 				return -EINVAL;
 			}
 		}

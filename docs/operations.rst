@@ -26,10 +26,11 @@ Compile and test
 
 ::
 
-   make all          # produces bin/group-plane and bin/gpctl
-   make test         # runs tests/test_proto, tests/test_config, tests/test_e2e.sh
+   make all          # produces bin/group-plane, bin/gpctl, bin/mcast-dummy-driver
+   make test         # runs unit tests (proto, config, log, igmp) + tests/test_e2e.sh
+   make test-tun     # runs multi-container Linux L3 TUN E2E suite (tests/test_tun_e2e.sh)
    make sanitize     # runs unit + E2E tests under AddressSanitizer + UBSan
-   make clean        # removes build/ and bin/
+   make clean        # removes build/, build-win/, and bin/
 
 Install onto a Linux VM
 -----------------------
@@ -62,14 +63,17 @@ Or build natively on Windows from an **x64 Native Tools Command Prompt**
 
    deploy\windows\build-msvc.bat
 
-Both link only standard Windows libraries (``ws2_32`` and ``advapi32``).
+Both link only standard Windows libraries (``ws2_32``, ``advapi32``,
+and ``iphlpapi``). In ``role = tun``, ``wintun.dll`` is loaded
+dynamically at runtime from the directory containing
+``group-plane.exe`` (no WDK build dependency).
 
 Binaries
 ========
 
 ``bin/group-plane``
    Main daemon. Runs one role per process as set in its config file:
-   ``reflector``, ``node``, ``cloud``, or ``lan``.
+   ``reflector``, ``tun``, ``cloud``, ``lan``, or ``node``.
 
    Flags:
 
@@ -88,11 +92,19 @@ Binaries
    Signals (Linux):
 
    - ``SIGINT`` / ``SIGTERM`` — log final counters and exit cleanly
+   - ``SIGHUP`` — live-reload configuration without restarting (invalid
+     reloads are rejected while keeping the active config; in ``tun``
+     mode ``gp0`` is kept up without disruption)
    - ``SIGUSR1`` — log live packet, loop-drop, rejection, and failover
      counters to stderr/journald without interrupting forwarding
    - ``SIGUSR2`` — cycle runtime log level
      (``info -> debug -> trace -> warn -> error -> info``) without
      restarting
+
+   Windows Service control:
+
+   - ``SERVICE_CONTROL_PARAMCHANGE`` — live-reload configuration without
+     restarting the Windows Service
 
 ``bin/gpctl``
    Operator and test CLI for pod unicast (``node`` mode) and multicast
@@ -137,8 +149,32 @@ cluster), dedicated to one cluster id.
 Repeat on the standby VM with the same ``cluster_id`` and ports. No
 VRRP, no shared VIP, no state replication between active and standby.
 
-2. AKS Pod sidecar (cloud mode — no DaemonSet)
-----------------------------------------------
+2. Layer-3 TUN / Wintun gateway (PRIMARY for Linux VMs, Windows VMs, and K8s pods)
+----------------------------------------------------------------------------------
+
+**Where:** Preferred mode everywhere ``/dev/net/tun`` (Linux) or
+``wintun.dll`` (Windows) is available. Presents a non-loopback
+multicast virtual NIC (``gp0``, MTU ``1350``), routes all
+non-link-local multicast (``224.0.1.0``–``239.255.255.255``) to
+``gp0``, preserves real remote ``src_ip:src_port``, fragments/reassembles
+jumbo UDP datagrams automatically, and discovers local listeners via a
+built-in IGMPv2/v3 querier/snooper with zero static ``group =`` lines.
+
+- **Linux VM:** Run ``sudo deploy/systemd/azure-vm-tun-setup.sh eth0``,
+  copy ``configs/tun-gw.conf.example`` to ``/etc/group-plane/tun.conf``,
+  and start ``sudo systemctl enable --now group-plane@tun``.
+- **Windows VM:** Place ``group-plane.exe`` and signed ``wintun.dll`` in
+  ``C:\Program Files\group-plane\``, copy ``configs/tun-gw.conf.example``
+  to ``C:\ProgramData\group-plane\tun.conf``, and run
+  ``.\deploy\windows\azure-vm-tun-setup.ps1 -InstallService``.
+- **Kubernetes pod sidecar:** Deploy ``deploy/k8s/pod-sidecar-tun.yaml``
+  (uses ``/dev/net/tun`` with ``CAP_NET_ADMIN`` via a TUN device plugin
+  such as ``squat.ai/tun``, or ``privileged: true`` with bare
+  ``hostPath`` on cgroups v2 runtimes). Verified by
+  ``bash tests/k8s/test-kind-tun.sh``.
+
+2b. AKS Pod sidecar (cloud mode — L4 loopback fallback)
+-------------------------------------------------------
 
 **Where:** Sidecar container inside each AKS pod that needs multicast.
 No DaemonSet, no ``hostNetwork``, no Cilium multicast setting. Every
@@ -206,7 +242,7 @@ packets while local apps exchange traffic on ``lo``.
 
 **Where:** Any Azure Windows VM running applications that bind/send
 ``239.x.x.x`` multicast sockets. Reflectors remain on Linux Azure VMs;
-the Windows binary implements the same ``GPD1``/``GPC1`` wire protocol.
+the Windows binary implements the same ``GPD2``/``GPD3``/``GPC2`` wire protocol.
 
 **Why KM-TEST Loopback Adapter instead of 127.0.0.1:** Windows apps
 joining on ``INADDR_ANY`` pick the default interface (the Azure NIC),
@@ -243,7 +279,8 @@ and registers/starts ``GroupPlane`` as a native Windows Service
 **Where:** Exactly **one** Linux host attached to the off-site
 appliance's L2 VLAN and able to reach the Azure reflectors by unicast
 over VPN Gateway or ExpressRoute. Running two ``lan`` gateways on the
-same VLAN loops the group.
+same VLAN loops the group. Suggested machines and NIC layout are in
+``edge-device/hardware.rst``.
 
 **Host setup (multi-homed LAN + tunnel host):**
 
@@ -274,30 +311,50 @@ Configuration reference
 
 All configuration files use ``key = value`` syntax (``#`` comments):
 
-- ``role`` — ``reflector`` | ``node`` | ``cloud`` | ``lan`` (required)
-- ``cluster_id`` — nonzero 32-bit integer isolation key (required)
-- ``gateway_id`` — unique nonzero 32-bit integer per gateway (required
-  for ``node``, ``cloud``, ``lan``)
+- ``role`` — ``reflector`` | ``tun`` | ``cloud`` | ``lan`` | ``node``
+  (required)
+- ``cluster_id`` — nonzero 32-bit integer isolation key, or ``any`` on
+  reflectors to isolate multiple clusters by ID (required)
+- ``gateway_id`` — nonzero 32-bit integer or ``auto`` (CSPRNG random ID,
+  required for ``tun``, ``cloud``, ``lan``, ``node``)
+- ``gateway_id_file`` — optional file path to persist ``gateway_id = auto``
+  across restarts (e.g. ``/var/lib/group-plane/gateway_id``)
 - ``bind_addr`` — IPv4 bind address (default ``0.0.0.0``)
-- ``data_port`` — UDP port for inter-gateway ``GPD1`` frames (default ``7000``)
-- ``ctrl_port`` — UDP port for ``GPC1`` heartbeats (default ``7001``)
+- ``data_port`` — UDP port for inter-gateway ``GPD2``/``GPD3`` frames
+  (default ``7000``)
+- ``ctrl_port`` — UDP port for chunked ``GPC2`` heartbeats (default
+  ``7001``)
 - ``member_ctrl_port`` — UDP port for ``GPM1`` pod join/leave in ``node``
   mode (default ``7002``)
-- ``reflector_active`` — ``<ip>`` or ``<ip>:<data_port>:<ctrl_port>``
-- ``reflector_standby`` — ``<ip>`` or ``<ip>:<data_port>:<ctrl_port>``
+- ``reflector_active`` — ``<host_or_ip>`` or
+  ``<host_or_ip>:<data_port>:<ctrl_port>``
+- ``reflector_standby`` — ``<host_or_ip>`` or
+  ``<host_or_ip>:<data_port>:<ctrl_port>``
+- ``tun_iface`` — Layer-3 virtual interface name in ``tun`` mode
+  (default ``gp0``, must not be ``lo``)
+- ``tun_addr`` — ``auto`` (primary outbound IPv4 ``/32``) or explicit
+  IPv4 address for ``gp0`` in ``tun`` mode
+- ``igmp_query_ms`` — IGMPv2 General Query interval on ``gp0`` in ms
+  (default ``10000``, range ``1000..300000``)
 - ``lan_iface`` — appliance LAN interface name (Linux ``lan`` mode;
   forbidden for ``cloud``)
-- ``mcast_addr`` — local IPv4 address for multicast bind/join (Windows
-  ``cloud`` KM-TEST Loopback Adapter IP e.g. ``198.18.0.1``, or Windows
-  ``lan`` NIC IP)
+- ``mcast_addr`` — local IPv4 address for L4 multicast bind/join
+  (Windows ``cloud`` KM-TEST Loopback Adapter IP e.g. ``198.18.0.1``, or
+  Windows ``lan`` NIC IP)
 - ``lan_ttl`` — multicast IP TTL on ``lan_iface`` (default ``1``)
-- ``max_payload`` — max raw member UDP payload in bytes (default ``1350``
-  for ExpressRoute non-fragmentation; max ``65000``)
+- ``auto_discover`` — ``true`` | ``false`` (Linux L4 ``cloud``/``lan``
+  ``/proc/net/{igmp,udp}`` discovery; not supported in Windows L4 mode)
+- ``advertise_active_only`` — ``true`` | ``false`` (Linux L4 ``cloud``
+  suppression of idle groups with no local listener)
+- ``max_payload`` — max raw UDP payload (L4) or ``gp0`` MTU (L3) in
+  bytes (default ``1350`` for ExpressRoute non-fragmentation; max
+  ``65000``)
 - ``hb_interval_ms`` — heartbeat interval in ms (default ``1000``)
 - ``hb_miss_limit`` — missed intervals before timeout/failover (default ``3``)
 - ``log_level`` — ``off`` | ``error`` | ``warn`` | ``info`` | ``debug`` |
   ``trace`` (default ``info``; overridden by ``GP_LOG_LEVEL`` and ``-l``)
-- ``group`` — ``<name> <udp_port> <239_addr>`` (repeatable, up to 64)
+- ``group`` — ``<name> <udp_port> <mcast_addr>`` (repeatable, up to 512;
+  not needed in ``tun`` mode)
 - ``static_member`` — ``<group_port> <ip>:<port>`` (``node`` mode only)
 
 Verification
@@ -308,10 +365,11 @@ Validate every shipped example config:
 ::
 
    ./bin/group-plane -t -c configs/reflector.conf.example
-   ./bin/group-plane -t -c configs/node-gw.conf.example
+   ./bin/group-plane -t -c configs/tun-gw.conf.example
    ./bin/group-plane -t -c configs/cloud-gw.conf.example
    ./bin/group-plane -t -c configs/cloud-gw-win.conf.example
    ./bin/group-plane -t -c configs/lan-gw.conf.example
+   ./bin/group-plane -t -c configs/node-gw.conf.example
 
 Dump live counters on any running instance:
 

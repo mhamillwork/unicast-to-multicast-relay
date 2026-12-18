@@ -17,7 +17,7 @@ WINCFLAGS := -std=gnu11 -O2 \
 	     -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
 	     -Wmissing-prototypes -Wformat=2 -Wundef -Wcast-qual \
 	     -D_WIN32_WINNT=0x0600 -Iinclude
-WINLDFLAGS := -lws2_32 -ladvapi32
+WINLDFLAGS := -lws2_32 -ladvapi32 -liphlpapi
 
 CORE_SRCS := \
 	src/gp_log.c \
@@ -27,8 +27,11 @@ CORE_SRCS := \
 
 DAEMON_SRCS := \
 	$(CORE_SRCS) \
+	src/gp_discover.c \
+	src/gp_igmp.c \
 	src/gp_reflector.c \
 	src/gp_gateway.c \
+	src/gp_tun_linux.c \
 	src/main.c
 
 CTL_SRCS := \
@@ -42,7 +45,9 @@ WIN_DAEMON_SRCS := \
 	src/gp_proto.c \
 	src/gp_net_win32.c \
 	src/gp_config.c \
+	src/gp_igmp.c \
 	src/gp_gateway_win32.c \
+	src/gp_tun_win32.c \
 	src/main.c
 
 WIN_CTL_SRCS := \
@@ -65,9 +70,9 @@ TARGET_WIN_DAEMON := $(BINDIR)/group-plane.exe
 TARGET_WIN_CTL    := $(BINDIR)/gpctl.exe
 TARGET_WIN_DUMMY  := $(BINDIR)/mcast-dummy-driver.exe
 
-TEST_BINS := $(OBJDIR)/test_proto $(OBJDIR)/test_config $(OBJDIR)/test_log
+TEST_BINS := $(OBJDIR)/test_proto $(OBJDIR)/test_config $(OBJDIR)/test_log $(OBJDIR)/test_igmp
 
-.PHONY: all windows clean test test-unit test-e2e sanitize install uninstall
+.PHONY: all windows clean test test-unit test-e2e test-tun sanitize install uninstall
 
 all: $(TARGET_DAEMON) $(TARGET_CTL) $(TARGET_DUMMY)
 
@@ -109,13 +114,20 @@ $(OBJDIR)/test_config: tests/test_config.c $(CORE_OBJS) | $(OBJDIR)
 $(OBJDIR)/test_log: tests/test_log.c $(CORE_OBJS) | $(OBJDIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
+$(OBJDIR)/test_igmp: tests/test_igmp.c $(OBJDIR)/gp_igmp.o | $(OBJDIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
 test-unit: $(TEST_BINS)
 	./$(OBJDIR)/test_proto
 	./$(OBJDIR)/test_config
 	./$(OBJDIR)/test_log
+	./$(OBJDIR)/test_igmp
 
 test-e2e: all
 	bash tests/test_e2e.sh
+
+test-tun:
+	bash tests/test_tun_e2e.sh
 
 test: test-unit test-e2e
 

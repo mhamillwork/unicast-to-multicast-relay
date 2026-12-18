@@ -70,7 +70,7 @@ variable "prefix" {
 variable "dummy_os" {
   description = "Which dummy workload VM(s) to deploy: linux, windows, or both"
   type        = string
-  default     = "both"
+  default     = "linux"
 
   validation {
     condition     = contains(["linux", "windows", "both"], var.dummy_os)
@@ -112,9 +112,10 @@ variable "reflector_standby_ip" {
   default     = ""
 }
 
-variable "linux_dummy_ip" {
-  description = "Static IPv4 address for the dummy Linux VM"
-  type        = string
+variable "linux_dummy_ips" {
+  description = "List of static IPv4 addresses for dummy Linux VMs (e.g. 2 IPs to test VM-to-VM multicast)"
+  type        = list(string)
+  default     = []
 }
 
 variable "windows_dummy_ip" {
@@ -180,6 +181,12 @@ variable "repo_branch" {
   description = "Git branch to clone when building on Linux VMs"
   type        = string
   default     = "main"
+}
+
+variable "gateway_role" {
+  description = "Gateway mode for dummy VMs: cloud (L4 loopback) or tun (L3 gp0 TUN/Wintun)"
+  type        = string
+  default     = "cloud"
 }
 
 variable "artifact_base_url" {

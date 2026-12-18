@@ -1,77 +1,67 @@
 # group-plane
 
-Unicast-underlay UDP group delivery for Azure (AKS + Azure VMs) and off-site
-multicast LANs. Written in Linux C (GNU11, zero external libraries).
+Unicast-underlay IPv4 UDP multicast relay for Kubernetes (AKS), cloud VMs (Linux and Windows), and off-site multicast LANs. Written in GNU11 C with zero external dependencies.
 
-- Wire multicast (`239.x.x.x`) stays on loopback (`lo`) on cloud VMs and on
-  the local L2 segment of an off-site appliance LAN.
-- Every cloud NIC, VNet, VPN Gateway, and ExpressRoute link carries unicast
-  UDP only.
-- One binary (`group-plane`) implements all four host roles: `reflector`,
-  `node`, `cloud`, and `lan`.
+- Unmodified applications keep speaking standard IPv4 UDP multicast locally — via a Layer-3 virtual multicast interface (`role = tun`, Linux TUN / Windows Wintun) with zero static group configuration, or via Layer-4 loopback fallback (`role = cloud`) in restricted pods/VMs, or on an off-site L2 VLAN (`role = lan`).
+- Every cloud NIC, VNet, VPN Gateway, and ExpressRoute link carries unicast UDP only.
+- One binary (`group-plane`) covers all roles: `reflector`, `tun`, `cloud`, `lan`, and optional `node`.
+
+> **Start here:** Read **[`SHALL.md`](SHALL.md)** — the behavioral requirements, edge cases, and implementation status (`[x]` / `[ ]`) for the entire system.
 
 ## Documentation
 
-- `docs/platforms.rst` — Verified vendor and Linux kernel facts (Azure, AWS,
-  Cilium, Proxmox).
-- `docs/requirements.rst` — System requirements, payload rules, and acceptance
-  tests.
-- `docs/design.rst` — Architecture, wire protocol (`GPD1`, `GPC1`, `GPM1`),
-  loop suppression, and failover rules.
-- `docs/operations.rst` — Full build, install, host setup, and runbook for
-  every role.
-- `docs/group-plane.html` — Engineering drawing (Azure reference).
+- **[`SHALL.md`](SHALL.md)** *(primary spec)* — Behavioral requirements and edge-case guarantees for the Kube sidecar, VM systemd service, reflector, off-site LAN node, Layer-3 virtual interface (`tun`), and scaling/resilience behavior.
+- [`docs/operations.rst`](docs/operations.rst) — Build, install, host setup, firewall/NSG ports, signals, and runbooks.
+- [`docs/design.rst`](docs/design.rst) — Architecture, wire framing (`GPD3`/`GPD2`/`GPC2`), IGMPv2/v3 discovery, loop suppression, and reflector failover.
+- [`docs/platforms.rst`](docs/platforms.rst) — Verified Azure, AWS, Cilium, and Linux kernel/bridge facts.
+- [`docs/requirements.rst`](docs/requirements.rst) — Payload rules, performance model, and acceptance tests.
+- [`docs/edge-device/hardware.rst`](docs/edge-device/hardware.rst) — Off-site LAN gateway hardware sizing, NIC layout, and server recommendations.
+- [`docs/group-plane.html`](docs/group-plane.html) — Reference architecture drawing.
 
-## Build
+## Where It Runs
+
+Run one role per host or pod. Each cluster uses its own `cluster_id` and active/standby reflector pair (or a shared `cluster_id = any` reflector isolating clusters by ID).
+
+| Component | Deployment | Starting Point |
+| --- | --- | --- |
+| **L3 Virtual NIC (`tun`) — Primary** | Linux VMs (`/dev/net/tun`), Windows VMs (`wintun.dll`), and K8s sidecar pods — zero static groups, real remote `src_ip:src_port`, jumbo UDP fragmentation | [`configs/tun-gw.conf.example`](configs/tun-gw.conf.example), [`deploy/k8s/pod-sidecar-tun.yaml`](deploy/k8s/pod-sidecar-tun.yaml) |
+| **L4 Loopback (`cloud`) — Fallback** | Restricted K8s sidecar pods or VMs without `/dev/net/tun` or `wintun.dll` (`lo` on Linux, KM-TEST Loopback on Windows) | [`deploy/k8s/pod-sidecar.yaml`](deploy/k8s/pod-sidecar.yaml), [`configs/cloud-gw.conf.example`](configs/cloud-gw.conf.example), [`configs/cloud-gw-win.conf.example`](configs/cloud-gw-win.conf.example) |
+| **Reflector** (`reflector`) | Active + standby Linux VMs (or K8s `ClusterIP` Service) per cluster | [`configs/reflector.conf.example`](configs/reflector.conf.example) |
+| **Off-site LAN node** (`lan`) | Single Linux host on the appliance L2 VLAN bridging wire `239` to the reflector | [`configs/lan-gw.conf.example`](configs/lan-gw.conf.example) |
+
+*(Optional `node` mode is available in [`configs/node-gw.conf.example`](configs/node-gw.conf.example) for unicast-native clients speaking `GPM1`.)*
+
+## Build & Test
 
 ### Linux
 
-Requirements: Linux (kernel >= 4.x), `gcc` (or `clang`), GNU `make`, glibc.
-No third-party libraries.
+Requires Linux (kernel >= 4.x), `gcc` or `clang`, GNU `make`, and glibc.
 
 ```sh
-make all          # builds bin/group-plane and bin/gpctl
-make test         # runs unit tests + live Linux end-to-end integration tests
-make sanitize     # runs unit + E2E tests under ASan and UBSan
-sudo make install # installs binaries to /usr/local/bin
+make all                         # builds bin/group-plane, bin/gpctl, bin/mcast-dummy-driver
+make test                        # unit tests (proto, config, log, igmp) + L4 E2E tests
+make sanitize                    # unit + L4 E2E tests under ASan + UBSan
+make test-tun                    # multi-container Linux L3 TUN E2E suite (Docker + /dev/net/tun)
+bash tests/k8s/test-kind-tun.sh  # 2-worker kind Kubernetes L3 TUN + ClusterIP Service test
+sudo make install                # installs group-plane and gpctl to /usr/local/bin
 ```
 
-### Windows (Azure Windows VMs — `cloud` / `lan` / `node` gateway)
+### Windows
 
-Cross-compile from Linux with MinGW-w64 (`mingw-w64` package):
+Cross-compile from Linux with `mingw-w64`, or build natively with MSVC:
 
 ```sh
-make windows      # builds bin/group-plane.exe and bin/gpctl.exe
+make windows                   # Linux cross-compile -> bin/*.exe
+deploy\windows\build-msvc.bat  # Windows x64 Native Tools Command Prompt
 ```
 
-Or build natively on Windows from an **x64 Native Tools Command Prompt** (MSVC):
+For Windows `role = tun`, place the signed x64 `wintun.dll` beside `group-plane.exe` (loaded dynamically at runtime; zero WDK compile dependency).
 
-```bat
-deploy\windows\build-msvc.bat
-```
-
-Validate any configuration file without starting sockets (or override log level with `-l` or `GP_LOG_LEVEL`):
+### Run & Inspect
 
 ```sh
-./bin/group-plane -t -c configs/reflector.conf.example
-./bin/group-plane -c configs/cloud-gw.conf.example -l debug
+./bin/group-plane -t -c configs/reflector.conf.example    # validate config only
+./bin/group-plane -c configs/tun-gw.conf.example -l debug # override log level
 ```
 
-Log levels: `off`, `error`, `warn`, `info` (default), `debug` (heartbeats/drops), `trace` (per-packet data path). Precedence: `-l` > `GP_LOG_LEVEL` > `log_level` in config. On Linux, send `SIGUSR2` to cycle levels at runtime without restarting.
-
-## Where and how the code runs
-
-Run one role per host. Every cluster gets its own `cluster_id` and its own
-reflector pair.
-
-| Role | Where it runs | Config example | How it runs |
-| --- | --- | --- | --- |
-| `reflector` | Two Azure Linux VMs per cluster (active + standby) | `configs/reflector.conf.example` | `systemd`: `group-plane -c /etc/group-plane/reflector.conf` |
-| `cloud` (AKS Pod sidecar) | Sidecar container in each multicast AKS pod (no DaemonSet, no `hostNetwork`) | `deploy/k8s/pod-sidecar.yaml` | `initContainer` routes `239.0.0.0/8` to pod `lo`; sidecar bridges pod `lo` to reflector via Cilium unicast |
-| `cloud` (Linux VM) | Azure Linux VM with local `239` apps on `lo` | `configs/cloud-gw.conf.example` | Run `deploy/systemd/azure-vm-mcast-setup.sh eth0`, then `systemd` |
-| `cloud` (Windows VM) | Azure Windows VM with local `239` apps on KM-TEST Loopback Adapter | `configs/cloud-gw-win.conf.example` | Run `deploy/windows/azure-vm-mcast-setup.ps1 -InstallService` (Windows Service) |
-| `lan` | Single Linux (or Windows) host on an off-site appliance VLAN | `configs/lan-gw.conf.example` | `systemd` (or Windows Service); set `rp_filter=2` or `0` on `lan_iface` if multi-homed |
-| `node` *(optional)* | Dedicated unicast aggregator host for unicast-native clients | `configs/node-gw.conf.example` | Optional mode for apps that speak unicast + `GPM1` directly |
-
-See `docs/operations.rst` for step-by-step setup commands, port tables,
-firewall/NSG rules, signal handling (`SIGUSR1` stats), and verification tests.
+Log levels (`off`, `error`, `warn`, `info`, `debug`, `trace`) resolve in order: `-l` > `GP_LOG_LEVEL` > config `log_level`. On Linux: `SIGHUP` reloads config live, `SIGUSR1` logs packet/drop counters, and `SIGUSR2` cycles log level at runtime. On Windows Service deployments, `SERVICE_CONTROL_PARAMCHANGE` triggers live config reload.

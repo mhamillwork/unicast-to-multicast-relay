@@ -3,10 +3,10 @@
 Two matching Terraform stacks that launch:
 
 1. **Reflector VM** (Linux, `role = reflector`, optional standby VM for failover).
-2. **Dummy Linux VM** (`role = cloud` on `lo`, `nftables` drop for outbound `239.0.0.0/8` on the NIC, plus `mcast-dummy-driver` sending/receiving `239.1.1.10:5000`).
-3. **Dummy Windows VM** (`role = cloud` on Microsoft KM-TEST Loopback Adapter `198.18.0.1`, Windows Firewall drop for outbound `239.0.0.0/8` on the NIC, plus `mcast-dummy-driver.exe`).
+2. **Dummy Linux VM** (`gateway_role = "tun"` on `gp0` TUN or `"cloud"` on `lo`, `nftables` drop for outbound non-link-local multicast on the NIC, plus `mcast-dummy-driver` sending/receiving `239.1.1.10:5000`).
+3. **Dummy Windows VM** (`gateway_role = "tun"` on `gp0` Wintun or `"cloud"` on Microsoft KM-TEST Loopback Adapter `198.18.0.1`, Windows Firewall outbound multicast drop on the NIC, plus `mcast-dummy-driver.exe`).
 
-Set `dummy_os = "linux"`, `"windows"`, or `"both"` (default `"both"`).
+Set `dummy_os = "linux"`, `"windows"`, or `"both"` (default `"both"`), and `gateway_role = "cloud"` or `"tun"` (when using `gateway_role = "tun"` on Windows, also host signed x64 `wintun.dll` at `artifact_base_url`).
 
 On Proxmox, the `nftables` and Windows Firewall rules intentionally block `239.0.0.0/8` on the bridge NIC (`vmbr0`) so the Proxmox lab enforces the exact same unicast-only underlay as Azure.
 
@@ -66,14 +66,20 @@ terraform init
 terraform apply
 ```
 
-- The Linux Reflector VM and Linux Dummy VM bootstrap automatically via Proxmox cloud-init snippets.
+- The Linux Reflector VM and Linux Dummy VM(s) (`linux_dummy_ips`, e.g. 2 VMs for VM-to-VM multicast testing) bootstrap automatically via Proxmox cloud-init snippets.
 - For the Windows VM, Terraform renders `generated-win-bootstrap.ps1` with the exact reflector IP, cluster ID, and group — run it from an elevated PowerShell prompt on the Windows VM (or push via WinRM/cloudbase-init).
 
 ### Verify on Proxmox
 
-Same verification commands as Azure:
-- `journalctl -u mcast-dummy-driver` on the Linux dummy VM shows `RX ... payload="dummy node=gp-pve-win seq=..."`
-- `C:\ProgramData\group-plane\logs\dummy-driver.log` on the Windows dummy VM shows `RX ... payload="dummy node=gp-pve-linux seq=..."`
+For a 2-Linux-VM deployment (`dummy_os = "linux"` with 2 entries in `linux_dummy_ips`), run the automated end-to-end verifier (reads IPs from `terraform output`, checks cloud-init, systemd units, `lo` route, `nftables` 239 drop, bidirectional multicast, `SIGUSR1` stats, service restart, and full VM reboot persistence):
+
+```sh
+bash tests/proxmox/verify-proxmox.sh
+```
+
+Or check manually:
+- `journalctl -u mcast-dummy-driver` on VM 0 (`gp-pve-linux-0`) shows `RX ... payload="dummy node=gp-pve-linux-1 seq=..."` (or `gp-pve-win` when testing Windows)
+- `C:\ProgramData\group-plane\logs\dummy-driver.log` on the Windows dummy VM shows `RX ... payload="dummy node=gp-pve-linux-0 seq=..."`
 - `sudo tcpdump -n -i ens18 net 239.0.0.0/8` on the Linux dummy VM shows **zero** `239` packets on `vmbr0` (all traffic between VMs is unicast UDP `7000`/`7001` via the reflector).
 
 Tear down: `terraform destroy`.

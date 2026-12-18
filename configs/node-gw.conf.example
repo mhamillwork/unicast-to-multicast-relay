@@ -1,10 +1,12 @@
-# Cluster A — AKS Node Gateway (DaemonSet, hostNetwork: true)
-# Give each node a unique gateway_id (for example, derived from node IP).
-# Pods send unicast UDP to <node-ip>:<group-port> and register via member_ctrl_port.
+# Optional Unicast-Only Node Gateway (GPM1 protocol)
+# Not needed for unmodified multicast apps — use role = tun (or role = cloud fallback).
+# For custom apps that send unicast UDP to <node-ip>:<group-port> and register via
+# GPM1 JOIN/LEAVE packets on member_ctrl_port (see gpctl pod-send / pod-recv).
 
 role = node
 cluster_id = 1001
-gateway_id = 101
+gateway_id = auto
+# gateway_id_file = /var/lib/group-plane/gateway_id
 
 bind_addr = 0.0.0.0
 data_port = 7000

@@ -362,4 +362,357 @@ grep -q "failing over to reflector\[1\]" "$TMPDIR/fo_gw1.log" || {
 	exit 1
 }
 echo "PASS [4/4]"
+stop_all
+
+echo "=== [5/8] Same UDP port on distinct multicast IPs (239.10.0.1:15500 vs 239.10.0.2:15500) ==="
+cat > "$TMPDIR/ref5.conf" <<EOF
+role = reflector
+cluster_id = 1001
+bind_addr = 127.0.0.1
+data_port = 17500
+ctrl_port = 17501
+hb_interval_ms = 200
+hb_miss_limit = 3
+EOF
+
+cat > "$TMPDIR/node5_a.conf" <<EOF
+role = node
+cluster_id = 1001
+gateway_id = 501
+bind_addr = 127.0.0.2
+data_port = 17510
+ctrl_port = 17511
+member_ctrl_port = 17512
+reflector_active = 127.0.0.1:17500:17501
+hb_interval_ms = 200
+hb_miss_limit = 3
+group = feed-a 15500 239.10.0.1
+EOF
+
+cat > "$TMPDIR/node5_b.conf" <<EOF
+role = node
+cluster_id = 1001
+gateway_id = 502
+bind_addr = 127.0.0.3
+data_port = 17520
+ctrl_port = 17521
+member_ctrl_port = 17522
+reflector_active = 127.0.0.1:17500:17501
+hb_interval_ms = 200
+hb_miss_limit = 3
+group = feed-b 15500 239.10.0.2
+EOF
+
+cat > "$TMPDIR/cloud5.conf" <<EOF
+role = cloud
+cluster_id = 1001
+gateway_id = 503
+bind_addr = 127.0.0.4
+data_port = 17530
+ctrl_port = 17531
+reflector_active = 127.0.0.1:17500:17501
+hb_interval_ms = 200
+hb_miss_limit = 3
+group = feed-a 15500 239.10.0.1
+group = feed-b 15500 239.10.0.2
+EOF
+
+start_bg "$GP" -c "$TMPDIR/ref5.conf" 2>"$TMPDIR/ref5.log"
+start_bg "$GP" -c "$TMPDIR/node5_a.conf" 2>"$TMPDIR/node5_a.log"
+start_bg "$GP" -c "$TMPDIR/node5_b.conf" 2>"$TMPDIR/node5_b.log"
+start_bg "$GP" -c "$TMPDIR/cloud5.conf" 2>"$TMPDIR/cloud5.log"
+sleep 0.4
+
+"$GPCTL" mcast-recv 127.0.0.1 239.10.0.1 15500 1 2000 >"$TMPDIR/g1.out" &
+P_G1=$!
+"$GPCTL" mcast-recv 127.0.0.1 239.10.0.2 15500 1 2000 >"$TMPDIR/g2.out" &
+P_G2=$!
+sleep 0.2
+
+"$GPCTL" pod-send 127.0.0.2 15500 "only-for-group-1"
+"$GPCTL" pod-send 127.0.0.3 15500 "only-for-group-2"
+wait "$P_G1"
+wait "$P_G2"
+
+[ "$(cat "$TMPDIR/g1.out")" = "only-for-group-1" ] || { echo "FAIL: group 1 crosstalk"; exit 1; }
+[ "$(cat "$TMPDIR/g2.out")" = "only-for-group-2" ] || { echo "FAIL: group 2 crosstalk"; exit 1; }
+echo "PASS [5/8]"
+stop_all
+
+echo "=== [6/8] Multi-cluster reflector (cluster_id = any) isolation ==="
+cat > "$TMPDIR/ref6.conf" <<EOF
+role = reflector
+cluster_id = any
+bind_addr = 127.0.0.1
+data_port = 17600
+ctrl_port = 17601
+hb_interval_ms = 200
+hb_miss_limit = 3
+EOF
+
+for spec in "c1a 1001 601 127.0.0.2 17610 17611 17612" \
+            "c1b 1001 602 127.0.0.3 17620 17621 17622" \
+            "c2a 2002 601 127.0.0.4 17630 17631 17632" \
+            "c2b 2002 602 127.0.0.5 17640 17641 17642"; do
+	read -r name cid gwid bip dp cp mp <<<"$spec"
+	cat > "$TMPDIR/${name}.conf" <<EOF
+role = node
+cluster_id = ${cid}
+gateway_id = ${gwid}
+bind_addr = ${bip}
+data_port = ${dp}
+ctrl_port = ${cp}
+member_ctrl_port = ${mp}
+reflector_active = 127.0.0.1:17600:17601
+hb_interval_ms = 200
+hb_miss_limit = 3
+group = feed-a 15600 239.10.0.10
+EOF
+done
+
+start_bg "$GP" -c "$TMPDIR/ref6.conf" 2>"$TMPDIR/ref6.log"
+start_bg "$GP" -c "$TMPDIR/c1a.conf" 2>"$TMPDIR/c1a.log"
+start_bg "$GP" -c "$TMPDIR/c1b.conf" 2>"$TMPDIR/c1b.log"
+start_bg "$GP" -c "$TMPDIR/c2a.conf" 2>"$TMPDIR/c2a.log"
+start_bg "$GP" -c "$TMPDIR/c2b.conf" 2>"$TMPDIR/c2b.log"
+sleep 0.4
+
+"$GPCTL" pod-recv 127.0.0.3 17622 15600 16621 2 900 >"$TMPDIR/c1b.out" &
+P_C1B=$!
+"$GPCTL" pod-recv 127.0.0.5 17642 15600 16641 2 900 >"$TMPDIR/c2b.out" &
+P_C2B=$!
+sleep 0.3
+
+"$GPCTL" pod-send 127.0.0.2 15600 "secret-cluster-1001"
+"$GPCTL" pod-send 127.0.0.4 15600 "secret-cluster-2002"
+wait "$P_C1B" || true
+wait "$P_C2B" || true
+
+[ "$(cat "$TMPDIR/c1b.out")" = "secret-cluster-1001" ] || { echo "FAIL: cluster 1001 isolation broken"; cat "$TMPDIR/c1b.out"; exit 1; }
+[ "$(cat "$TMPDIR/c2b.out")" = "secret-cluster-2002" ] || { echo "FAIL: cluster 2002 isolation broken"; cat "$TMPDIR/c2b.out"; exit 1; }
+echo "PASS [6/8]"
+stop_all
+
+echo "=== [7/8] gateway_id = auto + DNS hostname + Linux /proc auto_discover (0 static groups) ==="
+cat > "$TMPDIR/ref7.conf" <<EOF
+role = reflector
+cluster_id = 1001
+bind_addr = 127.0.0.1
+data_port = 17700
+ctrl_port = 17701
+hb_interval_ms = 200
+hb_miss_limit = 3
+EOF
+
+cat > "$TMPDIR/node7.conf" <<EOF
+role = node
+cluster_id = 1001
+gateway_id = 701
+bind_addr = 127.0.0.2
+data_port = 17710
+ctrl_port = 17711
+member_ctrl_port = 17712
+reflector_active = localhost:17700:17701
+hb_interval_ms = 200
+hb_miss_limit = 3
+group = dynamic-feed 15700 239.20.0.5
+EOF
+
+cat > "$TMPDIR/cloud7.conf" <<EOF
+role = cloud
+cluster_id = 1001
+gateway_id = auto
+bind_addr = 127.0.0.3
+data_port = 0
+ctrl_port = 17721
+reflector_active = localhost:17700:17701
+hb_interval_ms = 200
+hb_miss_limit = 3
+auto_discover = true
+EOF
+
+start_bg "$GP" -c "$TMPDIR/ref7.conf" 2>"$TMPDIR/ref7.log"
+start_bg "$GP" -c "$TMPDIR/node7.conf" 2>"$TMPDIR/node7.log"
+start_bg "$GP" -c "$TMPDIR/cloud7.conf" 2>"$TMPDIR/cloud7.log"
+sleep 0.4
+
+# Start a local multicast receiver on 239.20.0.5:15700 — cloud7 has NO group lines!
+"$GPCTL" mcast-recv 127.0.0.1 239.20.0.5 15700 1 3000 >"$TMPDIR/auto.out" &
+P_AUTO=$!
+sleep 0.6
+
+"$GPCTL" pod-send 127.0.0.2 15700 "auto-discovered-ok"
+wait "$P_AUTO"
+
+[ "$(cat "$TMPDIR/auto.out")" = "auto-discovered-ok" ] || {
+	echo "FAIL: auto_discover did not relay packet"
+	cat "$TMPDIR/cloud7.log"
+	cat "$TMPDIR/ref7.log"
+	exit 1
+}
+
+# Wait 2 heartbeat intervals after receiver exits and confirm dynamic group was pruned
+sleep 0.6
+grep -q "auto-discovered local multicast group 239.20.0.5:15700" "$TMPDIR/cloud7.log" || {
+	echo "FAIL: cloud7 did not log auto-discovery"
+	cat "$TMPDIR/cloud7.log"
+	exit 1
+}
+grep -q "pruned inactive auto-discovered group 239.20.0.5:15700" "$TMPDIR/cloud7.log" || {
+	echo "FAIL: cloud7 did not prune inactive auto-discovered group"
+	cat "$TMPDIR/cloud7.log"
+	exit 1
+}
+echo "PASS [7/8]"
+stop_all
+
+echo "=== [8/8] SIGHUP live config reload (reflector + gateway add group live) ==="
+cat > "$TMPDIR/ref8.conf" <<EOF
+role = reflector
+cluster_id = 1001
+bind_addr = 127.0.0.1
+data_port = 17800
+ctrl_port = 17801
+hb_interval_ms = 200
+hb_miss_limit = 3
+log_level = info
+EOF
+
+cat > "$TMPDIR/node8.conf" <<EOF
+role = node
+cluster_id = 1001
+gateway_id = 801
+bind_addr = 127.0.0.2
+data_port = 17810
+ctrl_port = 17811
+member_ctrl_port = 17812
+reflector_active = 127.0.0.1:17800:17801
+hb_interval_ms = 200
+hb_miss_limit = 3
+group = initial 15800 239.30.0.1
+group = added 15801 239.30.0.2
+EOF
+
+cat > "$TMPDIR/cloud8.conf" <<EOF
+role = cloud
+cluster_id = 1001
+gateway_id = 802
+bind_addr = 127.0.0.3
+data_port = 17820
+ctrl_port = 17821
+reflector_active = 127.0.0.1:17800:17801
+hb_interval_ms = 200
+hb_miss_limit = 3
+group = initial 15800 239.30.0.1
+EOF
+
+start_bg "$GP" -c "$TMPDIR/ref8.conf" 2>"$TMPDIR/ref8.log"
+REF8_PID="${PIDS[0]}"
+start_bg "$GP" -c "$TMPDIR/node8.conf" 2>"$TMPDIR/node8.log"
+start_bg "$GP" -c "$TMPDIR/cloud8.conf" 2>"$TMPDIR/cloud8.log"
+CLOUD8_PID="${PIDS[2]}"
+sleep 0.4
+
+# Live-edit both configs and send SIGHUP (no restart!)
+sed -i 's/log_level = info/log_level = debug/' "$TMPDIR/ref8.conf"
+echo "group = added 15801 239.30.0.2" >> "$TMPDIR/cloud8.conf"
+kill -HUP "$REF8_PID"
+kill -HUP "$CLOUD8_PID"
+sleep 0.4
+
+"$GPCTL" mcast-recv 127.0.0.1 239.30.0.2 15801 1 2000 >"$TMPDIR/hup.out" &
+P_HUP=$!
+sleep 0.2
+
+"$GPCTL" pod-send 127.0.0.2 15801 "live-reloaded-group-works"
+wait "$P_HUP"
+
+[ "$(cat "$TMPDIR/hup.out")" = "live-reloaded-group-works" ] || {
+	echo "FAIL: SIGHUP newly added group did not receive packet"
+	cat "$TMPDIR/cloud8.log"
+	cat "$TMPDIR/ref8.log"
+	exit 1
+}
+grep -q "SIGHUP reloaded reflector config:.*log_level=debug" "$TMPDIR/ref8.log" || {
+	echo "FAIL: reflector did not log SIGHUP reload"
+	cat "$TMPDIR/ref8.log"
+	exit 1
+}
+grep -q "SIGHUP reloaded gateway config:.*groups=2 " "$TMPDIR/cloud8.log" || {
+	echo "FAIL: gateway did not log SIGHUP reload"
+	cat "$TMPDIR/cloud8.log"
+	exit 1
+}
+echo "PASS [8/9]"
+stop_all
+
+echo "=== [9/9] advertise_active_only = true (no flood to idle VM/pod) ==="
+cat > "$TMPDIR/ref9.conf" <<EOF
+role = reflector
+cluster_id = 1001
+bind_addr = 127.0.0.1
+data_port = 17900
+ctrl_port = 17901
+hb_interval_ms = 200
+hb_miss_limit = 3
+EOF
+
+cat > "$TMPDIR/node9.conf" <<EOF
+role = node
+cluster_id = 1001
+gateway_id = 901
+bind_addr = 127.0.0.2
+data_port = 17910
+ctrl_port = 17911
+member_ctrl_port = 17912
+reflector_active = 127.0.0.1:17900:17901
+hb_interval_ms = 200
+hb_miss_limit = 3
+group = shared-feed 15900 239.40.0.1
+EOF
+
+cat > "$TMPDIR/cloud9.conf" <<EOF
+role = cloud
+cluster_id = 1001
+gateway_id = 902
+bind_addr = 127.0.0.3
+data_port = 17920
+ctrl_port = 17921
+reflector_active = 127.0.0.1:17900:17901
+hb_interval_ms = 200
+hb_miss_limit = 3
+advertise_active_only = true
+group = shared-feed 15900 239.40.0.1
+EOF
+
+start_bg "$GP" -c "$TMPDIR/ref9.conf" 2>"$TMPDIR/ref9.log"
+start_bg "$GP" -c "$TMPDIR/node9.conf" 2>"$TMPDIR/node9.log"
+start_bg "$GP" -c "$TMPDIR/cloud9.conf" 2>"$TMPDIR/cloud9.log"
+CLOUD9_PID="${PIDS[2]}"
+sleep 0.5
+
+# No local listener on cloud9 yet -> reflector must NOT send fan-out to cloud9
+"$GPCTL" pod-send 127.0.0.2 15900 "should-not-flood-idle-gw"
+sleep 0.3
+kill -USR1 "$CLOUD9_PID" 2>/dev/null || true
+sleep 0.1
+grep -q "igw_rx=0 " "$TMPDIR/cloud9.log" || {
+	echo "FAIL: idle cloud9 gateway received flooded traffic!"
+	cat "$TMPDIR/cloud9.log"
+	exit 1
+}
+
+# Now start a local listener on cloud9 -> next heartbeat activates subscription
+"$GPCTL" mcast-recv 127.0.0.1 239.40.0.1 15900 1 3000 >"$TMPDIR/active9.out" &
+P_ACT9=$!
+sleep 0.5
+
+"$GPCTL" pod-send 127.0.0.2 15900 "now-active-listener"
+wait "$P_ACT9"
+[ "$(cat "$TMPDIR/active9.out")" = "now-active-listener" ] || {
+	echo "FAIL: cloud9 did not receive after listener started"
+	cat "$TMPDIR/cloud9.log"
+	exit 1
+}
+echo "PASS [9/9]"
 echo "ALL E2E TESTS PASSED"

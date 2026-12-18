@@ -12,14 +12,16 @@ linux_template_id   = 9000
 windows_template_id = 9001
 
 # dummy_os: "linux", "windows", or "both"
-dummy_os                 = "both"
+dummy_os                 = "linux"
+# gateway_role: "tun" (L3 TUN/Wintun, zero static groups) or "cloud" (L4 loopback fallback)
+gateway_role             = "tun"
 enable_standby_reflector = false
 
 gateway_ip           = "192.168.1.1"
 cidr_prefix          = 24
 reflector_active_ip  = "192.168.1.210"
 reflector_standby_ip = "192.168.1.211"
-linux_dummy_ip       = "192.168.1.220"
+linux_dummy_ips      = ["192.168.1.220", "192.168.1.221"]
 windows_dummy_ip     = "192.168.1.230"
 
 admin_username = "gpadmin"

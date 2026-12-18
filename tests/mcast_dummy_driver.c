@@ -337,7 +337,8 @@ int main(int argc, char **argv)
 					char src_ip[INET_ADDRSTRLEN];
 
 					if (tx_sock != GP_INVALID_SOCK &&
-					    src.sin_addr.s_addr == iface_ip.s_addr &&
+					    (iface_ip.s_addr == htonl(INADDR_ANY) ||
+					     src.sin_addr.s_addr == iface_ip.s_addr) &&
 					    ntohs(src.sin_port) == tx_port)
 						continue;
 

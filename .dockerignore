@@ -1,0 +1,8 @@
+.git
+build
+build-san
+build-win
+bin
+bin-san
+deploy/terraform/**/.terraform
+*.tfstate*

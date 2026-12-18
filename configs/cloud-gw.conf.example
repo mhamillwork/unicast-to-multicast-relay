@@ -1,10 +1,12 @@
-# Cluster A — Azure VM Cloud Gateway (not a Kubernetes node)
+# Linux L4 Loopback Fallback Gateway (restricted pods/VMs without /dev/net/tun)
+# Prefer configs/tun-gw.conf.example (role = tun) whenever /dev/net/tun is available.
 # Local apps send/receive 239.x.x.x on lo only.
-# Run deploy/systemd/azure-vm-mcast-setup.sh before starting this service.
+# Run deploy/systemd/azure-vm-mcast-setup.sh before starting this service on a VM.
 
 role = cloud
 cluster_id = 1001
-gateway_id = 201
+gateway_id = auto
+# gateway_id_file = /var/lib/group-plane/gateway_id
 
 bind_addr = 0.0.0.0
 data_port = 7000
@@ -17,6 +19,10 @@ max_payload = 1350
 hb_interval_ms = 1000
 hb_miss_limit = 3
 log_level = info
+
+# Optional Linux /proc/net/{igmp,udp} auto-discovery (zero static groups for listeners)
+# auto_discover = true
+# advertise_active_only = true
 
 group = feed-a 5000 239.1.1.10
 group = feed-b 5001 239.1.1.11

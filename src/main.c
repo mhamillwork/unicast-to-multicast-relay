@@ -37,6 +37,7 @@ static void usage(const char *prog)
 		"\n"
 		"Signals:\n"
 		"  SIGINT/SIGTERM  Graceful shutdown with counter summary\n"
+		"  SIGHUP          Live reload configuration file\n"
 		"  SIGUSR1         Log current packet/drop counters\n"
 		"  SIGUSR2         Cycle runtime log level (info->debug->trace->warn->error)\n"
 #endif
@@ -53,7 +54,8 @@ static void svc_set_state(DWORD state, DWORD exit_code)
 	svc_status.dwCurrentState = state;
 	svc_status.dwWin32ExitCode = exit_code;
 	svc_status.dwControlsAccepted = (state == SERVICE_RUNNING) ?
-		(SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN) : 0;
+		(SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN |
+		 SERVICE_ACCEPT_PARAMCHANGE) : 0;
 	SetServiceStatus(svc_handle, &svc_status);
 }
 
@@ -64,6 +66,9 @@ static void WINAPI svc_ctrl_handler(DWORD ctrl)
 	case SERVICE_CONTROL_SHUTDOWN:
 		svc_set_state(SERVICE_STOP_PENDING, NO_ERROR);
 		gp_win_request_stop();
+		break;
+	case SERVICE_CONTROL_PARAMCHANGE:
+		gp_win_request_reload();
 		break;
 	default:
 		break;
@@ -87,7 +92,10 @@ static void WINAPI svc_main(DWORD argc, LPSTR *argv)
 	svc_set_state(SERVICE_START_PENDING, NO_ERROR);
 	svc_set_state(SERVICE_RUNNING, NO_ERROR);
 
-	ret = gp_run_gateway(&svc_cfg);
+	if (svc_cfg.role == GP_ROLE_TUN)
+		ret = gp_run_tun(&svc_cfg);
+	else
+		ret = gp_run_gateway(&svc_cfg);
 	svc_set_state(SERVICE_STOPPED, (ret == 0) ? NO_ERROR : ERROR_GEN_FAILURE);
 }
 #endif
@@ -209,6 +217,8 @@ int main(int argc, char **argv)
 
 	if (cfg.role == GP_ROLE_REFLECTOR)
 		ret = gp_run_reflector(&cfg);
+	else if (cfg.role == GP_ROLE_TUN)
+		ret = gp_run_tun(&cfg);
 	else
 		ret = gp_run_gateway(&cfg);
 

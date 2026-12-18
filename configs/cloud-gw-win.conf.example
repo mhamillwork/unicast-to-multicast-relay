@@ -1,10 +1,14 @@
-# Cluster A — Azure Windows VM Cloud Gateway
-# Local Windows apps send/receive 239.x.x.x on the Microsoft KM-TEST Loopback
-# Adapter (198.18.0.1). Run deploy/windows/azure-vm-mcast-setup.ps1 first.
+# Windows L4 KM-TEST Loopback Fallback Gateway (when wintun.dll cannot be deployed)
+# Prefer configs/tun-gw.conf.example (role = tun with Wintun) for zero-config IGMPv2/v3
+# discovery, same-port multi-group isolation, and SO_EXCLUSIVEADDRUSE compatibility.
+#
+# In L4 cloud mode, local Windows apps send/receive 239.x.x.x on the Microsoft KM-TEST
+# Loopback Adapter (198.18.0.1). Run deploy/windows/azure-vm-mcast-setup.ps1 first.
 
 role = cloud
 cluster_id = 1001
-gateway_id = 251
+gateway_id = auto
+# gateway_id_file = C:\ProgramData\group-plane\gateway_id
 
 bind_addr = 0.0.0.0
 data_port = 7000
@@ -21,5 +25,6 @@ hb_interval_ms = 1000
 hb_miss_limit = 3
 log_level = info
 
+# Static groups are required on Windows in L4 cloud mode (auto_discover is Linux-only)
 group = feed-a 5000 239.1.1.10
 group = feed-b 5001 239.1.1.11

@@ -54,15 +54,28 @@ Gateway modes
 
 One binary. The mode is set on the worker. A worker runs one mode.
 
-**cloud**
-   The standard cloud worker mode for AKS pods (sidecar), Azure Linux
-   VMs, and Azure Windows VMs. The cloud NIC is never the multicast
-   interface. On Linux (AKS pods and Linux VMs), processes join and
-   send ``239.x.x.x`` on ``lo``; a dummy interface is not a substitute
-   because its driver clears ``IFF_MULTICAST`` and discards transmits.
-   On Windows VMs, processes join and send ``239.x.x.x`` on the
-   Microsoft KM-TEST Loopback Adapter (``mcast_addr``). The gateway
-   reads local multicast and unicasts framed datagrams to the reflector.
+**tun** *(primary for cloud VMs and Kubernetes pods)*
+   Layer-3 raw-IPv4 virtual multicast interface (``gp0`` via
+   ``/dev/net/tun`` on Linux or dynamically loaded ``wintun.dll`` on
+   Windows). Presents a non-loopback ``IFF_MULTICAST`` interface with
+   MTU equal to ``max_payload`` (default ``1350``), routes all
+   non-link-local multicast (``224.0.1.0``–``239.255.255.255``) to
+   ``gp0`` while keeping ``224.0.0.0/24`` on the default NIC, and runs
+   a portable IGMPv2/v3 querier/snooper for zero-config discovery
+   (including ``0.0.0.0`` listeners and send-only apps). Never binds
+   application UDP ports, preserves true remote ``src_ip:src_port``,
+   and lets the OS IP stack fragment/reassemble jumbo UDP datagrams up
+   to 64 KiB cleanly inside ``GPD3`` frames.
+
+**cloud** *(L4 loopback fallback)*
+   Fallback mode for restricted Kubernetes pods or VMs that cannot
+   mount ``/dev/net/tun`` or deploy ``wintun.dll``. The cloud NIC is
+   never the multicast interface. On Linux, processes join and send
+   ``239.x.x.x`` on ``lo`` (with optional ``/proc/net/{igmp,udp}``
+   auto-discovery); on Windows VMs, processes use the Microsoft
+   KM-TEST Loopback Adapter (``mcast_addr``) with static ``group =``
+   lines. The gateway reads local multicast and unicasts ``GPD2``
+   framed datagrams to the reflector.
 
 **lan**
    Only the Linux (or Windows) host on an off-site appliance LAN. Data
@@ -161,39 +174,61 @@ Inter-gateway traffic uses two fixed UDP ports on the reflector (default
 ``7000`` for data, ``7001`` for control). All fields are network byte
 order (big-endian).
 
-**Inter-gateway data frame (16-byte header + raw member payload):**
+**Inter-gateway L4 data frame — ``GPD2`` (20-byte header + raw UDP payload):**
 
 ::
 
-   magic       (4 bytes): 0x47504431 ("GPD1")
+   magic       (4 bytes): 0x47504432 ("GPD2")
    cluster_id  (4 bytes): configured cluster identifier
    sender_id   (4 bytes): unique nonzero gateway identifier
-   group_port  (2 bytes): logical group port (1..65535)
-   payload_len (2 bytes): length of raw member payload following header
+   group_ip    (4 bytes): IPv4 multicast destination (network byte order)
+   group_port  (2 bytes): logical UDP port (1..65535)
+   payload_len (2 bytes): length of raw UDP payload following header
 
-The receiving gateway strips the 16-byte header before delivering the
-raw payload to members. Default max payload is 1350 bytes so the total
-UDP packet stays under 1400 bytes and avoids fragmentation on
-ExpressRoute and VPN gateways (configurable up to 65000 bytes).
-
-**Gateway-to-reflector heartbeat (24-byte header + group list):**
+**Inter-gateway L3 raw-IPv4 data frame — ``GPD3`` (20-byte header + raw IPv4 packet):**
 
 ::
 
-   magic       (4 bytes): 0x47504331 ("GPC1")
+   magic       (4 bytes): 0x47504433 ("GPD3")
    cluster_id  (4 bytes): configured cluster identifier
-   gw_id       (4 bytes): unique nonzero gateway identifier
+   sender_id   (4 bytes): unique nonzero gateway identifier
+   dst_mcast   (4 bytes): IPv4 multicast destination (network byte order)
+   flags/rsvd  (2 bytes): 0
+   raw_ip_len  (2 bytes): length of raw IPv4 packet following header
+
+The receiving gateway strips the 20-byte header before delivering the
+raw UDP payload (``GPD2``) or raw IPv4 packet into ``gp0`` (``GPD3``).
+Default ``max_payload`` is 1350 bytes so the total UDP packet stays
+under 1400 bytes and avoids fragmentation on ExpressRoute and VPN
+gateways (configurable up to 65000 bytes). In ``role = tun``, setting
+``gp0`` MTU to ``max_payload`` causes the sending kernel IP stack to
+fragment oversize UDP datagrams (up to 64 KiB) into ``<= 1350``-byte
+IPv4 packets that travel unfragmented in ``GPD3`` and reassemble
+transparently in the receiving kernel.
+
+**Gateway-to-reflector heartbeat — ``GPC2`` (24-byte header + 6-byte group entries):**
+
+::
+
+   magic       (4 bytes): 0x47504332 ("GPC2")
+   cluster_id  (4 bytes): configured cluster identifier
+   gw_id       (4 bytes): unique nonzero gateway identifier (CSPRNG when 'auto')
    seq         (4 bytes): monotonically increasing sequence number
    data_port   (2 bytes): gateway UDP port that receives reflector data
-   group_count (2 bytes): number of 16-bit group_port entries following
+   group_count (2 bytes): number of (ip[4], port[2]) entries in this chunk (<= 200)
    type        (1 byte):  1 = HEARTBEAT, 2 = HEARTBEAT_ACK
-   reserved    (3 bytes): 0
+   chunk_idx   (1 byte):  0-based chunk index
+   chunk_total (1 byte):  total chunks for this seq (1..8)
+   flags       (1 byte):  bit 0 (0x01) = DATA_EP (HB_ACK carries reflector data IP:port)
 
-Each gateway sends a ``HEARTBEAT`` every second to the active
-reflector. The reflector verifies ``cluster_id``, records the gateway's
-source IP from ``recvfrom`` paired with ``data_port`` (solving
-multi-homed ``lan`` gateways cleanly), updates group memberships, and
-replies with ``HEARTBEAT_ACK`` echoing ``seq``.
+Each group entry is 6 bytes (``group_ip`` + ``group_port``, with
+``group_port = 0`` for L3 ``tun`` subscriptions). Large group lists
+(up to 512 groups) split across multiple ``<= 1224``-byte datagrams
+and are applied atomically by the reflector once all chunks for a
+``(cluster_id, gw_id, seq)`` arrive. ``HEARTBEAT_ACK`` includes the
+reflector's actual data IP and port (``DATA_EP``) so gateways reaching
+a reflector through a Kubernetes ``ClusterIP`` Service or L4 VIP still
+authenticate reflector-originated ``GPD2``/``GPD3`` fan-out packets.
 
 The reflector drops a gateway's groups after three missed intervals
 (3 seconds). Leave is immediate when a gateway sends a heartbeat whose
@@ -230,9 +265,9 @@ Pod on cluster A sends
 ----------------------
 
 1. Unmodified app container sends ``239.x.x.x`` on pod ``lo``.
-2. The pod's **cloud** sidecar reads ``lo``, frames the payload
-   (``GPD1``), and sends one unicast copy over Cilium to the active
-   reflector.
+2. The pod's **tun** (or **cloud** fallback) sidecar reads local
+   multicast, frames it (``GPD3`` or ``GPD2``), and sends one unicast
+   copy over Cilium to the active reflector.
 3. The reflector sends one unicast copy to every other gateway that
    has members, and only to gateways of cluster A (excluding the
    sending pod's gateway id).
@@ -335,6 +370,8 @@ not an Azure subnet.
   ExpressRoute, is loose (2) or off (0) on the LAN NIC. Strict mode
   can drop the multicast datagram at the socket.
 - The tunnel toward Azure carries unicast only.
+
+Hardware that fits this host is in ``edge-device/hardware.rst``.
 
 Failure modes
 =============

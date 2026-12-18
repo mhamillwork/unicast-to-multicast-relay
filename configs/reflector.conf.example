@@ -1,15 +1,18 @@
-# Cluster A — Active or Standby Reflector VM (Azure VNet)
-# Run two VMs per cluster with identical cluster_id and ports.
+# Active or Standby Reflector VM (Linux)
+# Run two VMs per cluster with identical cluster_id and ports (no VRRP needed).
 # Gateways send to active and fail over to standby after 3 missed heartbeats.
+# Serves both L3 (role = tun, GPD3) and L4 (role = cloud/lan/node, GPD2) gateways.
 
 role = reflector
+# Use a nonzero 32-bit integer for single-cluster isolation, or 'any' to isolate
+# multiple clusters on one reflector pair by each gateway's cluster_id.
 cluster_id = 1001
 
 bind_addr = 0.0.0.0
 data_port = 7000
 ctrl_port = 7001
 
-# 1350 bytes keeps framed UDP under 1400 bytes (ExpressRoute safe)
+# 1350 bytes keeps framed UDP under 1400 bytes (ExpressRoute / VPN safe)
 max_payload = 1350
 hb_interval_ms = 1000
 hb_miss_limit = 3

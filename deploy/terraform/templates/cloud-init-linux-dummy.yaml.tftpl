@@ -10,10 +10,10 @@ packages:
   - tcpdump
 
 write_files:
-  - path: /etc/group-plane/cloud.conf
+  - path: /etc/group-plane/${gateway_role}.conf
     permissions: "0644"
     content: |
-      role = cloud
+      role = ${gateway_role}
       cluster_id = ${cluster_id}
       gateway_id = ${gateway_id}
       bind_addr = 0.0.0.0
@@ -23,11 +23,17 @@ write_files:
       %{ if reflector_standby != "" ~}
       reflector_standby = ${reflector_standby}:${data_port}:${ctrl_port}
       %{ endif ~}
+      %{ if gateway_role == "tun" ~}
+      tun_iface = gp0
+      tun_addr = auto
+      igmp_query_ms = 10000
+      %{ else ~}
+      group = feed-a ${group_port} ${group_ip}
+      %{ endif ~}
       max_payload = 1350
       hb_interval_ms = 1000
       hb_miss_limit = 3
       log_level = ${log_level}
-      group = feed-a ${group_port} ${group_ip}
 
   - path: /usr/local/sbin/group-plane-mcast-setup.sh
     permissions: "0755"
@@ -35,6 +41,18 @@ write_files:
       #!/usr/bin/env bash
       set -euo pipefail
       CLOUD_NIC="$(ip -o route show default | awk '{print $5; exit}')"
+      %{ if gateway_role == "tun" ~}
+      modprobe tun || true
+      sysctl -w net.ipv4.conf.all.rp_filter=2 >/dev/null
+      sysctl -w net.ipv4.conf.default.rp_filter=2 >/dev/null
+      if [ -n "$CLOUD_NIC" ]; then
+        nft add table inet group_plane
+        nft add chain inet group_plane output '{ type filter hook output priority 0; policy accept; }'
+        nft flush chain inet group_plane output
+        nft add rule inet group_plane output oifname "$CLOUD_NIC" ip daddr 224.0.0.0/24 accept
+        nft add rule inet group_plane output oifname "$CLOUD_NIC" ip daddr 224.0.0.0/4 counter drop
+      fi
+      %{ else ~}
       ip link set lo multicast on
       ip route replace 239.0.0.0/8 dev lo
       if [ -n "$CLOUD_NIC" ]; then
@@ -43,6 +61,7 @@ write_files:
         nft flush chain inet group_plane output
         nft add rule inet group_plane output oifname "$CLOUD_NIC" ip daddr 239.0.0.0/8 counter drop
       fi
+      %{ endif ~}
 
   - path: /etc/systemd/system/group-plane-net.service
     permissions: "0644"
@@ -88,12 +107,12 @@ write_files:
     content: |
       [Unit]
       Description=Group Plane Multicast Dummy Driver
-      After=group-plane@cloud.service
-      Wants=group-plane@cloud.service
+      After=group-plane@${gateway_role}.service
+      Wants=group-plane@${gateway_role}.service
 
       [Service]
       Type=simple
-      ExecStart=/usr/local/bin/mcast-dummy-driver -g ${group_ip} -p ${group_port} -i 127.0.0.1 -n ${node_name} -t 1000 -l ${log_level}
+      ExecStart=/usr/local/bin/mcast-dummy-driver -g ${group_ip} -p ${group_port} -i %{ if gateway_role == "tun" }0.0.0.0%{ else }127.0.0.1%{ endif } -n ${node_name} -t 1000 -l ${log_level}
       Restart=always
       RestartSec=1s
 
@@ -118,5 +137,5 @@ runcmd:
     fi
     systemctl daemon-reload
     systemctl enable --now group-plane-net.service
-    systemctl enable --now group-plane@cloud.service
+    systemctl enable --now group-plane@${gateway_role}.service
     systemctl enable --now mcast-dummy-driver.service

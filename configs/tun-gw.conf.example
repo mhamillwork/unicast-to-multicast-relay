@@ -1,0 +1,31 @@
+# Layer-3 virtual multicast interface gateway — PRIMARY mode for Linux & Windows VMs and K8s pods
+# Uses /dev/net/tun (Linux) or wintun.dll (Windows) to present a non-loopback multicast NIC (gp0).
+# Zero static 'group =' lines required: built-in IGMPv2/v3 querier/snooper detects local joins
+# (<1ms) and captures send-only multicast traffic directly without claiming app UDP ports.
+#
+# Host setup:
+#   Linux VM:   sudo deploy/systemd/azure-vm-tun-setup.sh eth0
+#   Windows VM: .\deploy\windows\azure-vm-tun-setup.ps1 -InstallService
+#   K8s pod:    deploy/k8s/pod-sidecar-tun.yaml
+
+role = tun
+cluster_id = 1001
+gateway_id = auto
+# Persist random gateway_id across restarts (on Windows use e.g. C:\ProgramData\group-plane\gateway_id)
+gateway_id_file = /var/lib/group-plane/gateway_id
+
+bind_addr = 0.0.0.0
+data_port = 7000
+ctrl_port = 7001
+
+reflector_active = 10.10.0.10:7000:7001
+reflector_standby = 10.10.0.11:7000:7001
+
+tun_iface = gp0
+tun_addr = auto
+igmp_query_ms = 10000
+
+max_payload = 1350
+hb_interval_ms = 1000
+hb_miss_limit = 3
+log_level = info

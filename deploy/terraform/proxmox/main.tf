@@ -2,6 +2,8 @@ locals {
   deploy_linux   = var.dummy_os == "linux" || var.dummy_os == "both"
   deploy_windows = var.dummy_os == "windows" || var.dummy_os == "both"
 
+  linux_dummy_ips = local.deploy_linux ? var.linux_dummy_ips : []
+
   reflector_standby_ip = var.enable_standby_reflector ? var.reflector_standby_ip : ""
   win_mcast_addr       = "198.18.0.1"
 
@@ -15,23 +17,28 @@ locals {
     artifact_base_url = var.artifact_base_url
   })
 
-  linux_dummy_cloud_init = templatefile("${path.module}/../templates/cloud-init-linux-dummy.yaml.tftpl", {
-    cluster_id        = var.cluster_id
-    gateway_id        = 201
-    data_port         = var.data_port
-    ctrl_port         = var.ctrl_port
-    reflector_active  = var.reflector_active_ip
-    reflector_standby = local.reflector_standby_ip
-    group_ip          = var.group_ip
-    group_port        = var.group_port
-    node_name         = "${var.prefix}-linux"
-    log_level         = var.log_level
-    repo_url          = var.repo_url
-    repo_branch       = var.repo_branch
-    artifact_base_url = var.artifact_base_url
-  })
+  linux_dummy_cloud_inits = [
+    for idx, _ip in local.linux_dummy_ips :
+    templatefile("${path.module}/../templates/cloud-init-linux-dummy.yaml.tftpl", {
+      gateway_role      = var.gateway_role
+      cluster_id        = var.cluster_id
+      gateway_id        = 201 + idx
+      data_port         = var.data_port
+      ctrl_port         = var.ctrl_port
+      reflector_active  = var.reflector_active_ip
+      reflector_standby = local.reflector_standby_ip
+      group_ip          = var.group_ip
+      group_port        = var.group_port
+      node_name         = "${var.prefix}-linux-${idx}"
+      log_level         = var.log_level
+      repo_url          = var.repo_url
+      repo_branch       = var.repo_branch
+      artifact_base_url = var.artifact_base_url
+    })
+  ]
 
   win_bootstrap = templatefile("${path.module}/../templates/win-bootstrap.ps1.tftpl", {
+    gateway_role      = var.gateway_role
     cluster_id        = var.cluster_id
     gateway_id        = 251
     data_port         = var.data_port
@@ -63,14 +70,14 @@ resource "proxmox_virtual_environment_file" "reflector_ci" {
 }
 
 resource "proxmox_virtual_environment_file" "linux_dummy_ci" {
-  count        = local.deploy_linux ? 1 : 0
+  count        = length(local.linux_dummy_ips)
   content_type = "snippets"
   datastore_id = var.snippets_datastore
   node_name    = var.node_name
 
   source_raw {
-    data      = local.linux_dummy_cloud_init
-    file_name = "${var.prefix}-linux-dummy-ci.yaml"
+    data      = local.linux_dummy_cloud_inits[count.index]
+    file_name = "${var.prefix}-linux-dummy-${count.index}-ci.yaml"
   }
 }
 
@@ -135,8 +142,8 @@ resource "proxmox_virtual_environment_vm" "reflector" {
 # ---------------------------------------------------------------------------
 
 resource "proxmox_virtual_environment_vm" "linux_dummy" {
-  count     = local.deploy_linux ? 1 : 0
-  name      = "${var.prefix}-linux-dummy"
+  count     = length(local.linux_dummy_ips)
+  name      = "${var.prefix}-linux-${count.index}"
   node_name = var.node_name
   on_boot   = true
 
@@ -166,7 +173,7 @@ resource "proxmox_virtual_environment_vm" "linux_dummy" {
 
   initialization {
     datastore_id      = var.vm_datastore
-    user_data_file_id = proxmox_virtual_environment_file.linux_dummy_ci[0].id
+    user_data_file_id = proxmox_virtual_environment_file.linux_dummy_ci[count.index].id
 
     dns {
       servers = var.dns_servers
@@ -174,7 +181,7 @@ resource "proxmox_virtual_environment_vm" "linux_dummy" {
 
     ip_config {
       ipv4 {
-        address = "${var.linux_dummy_ip}/${var.cidr_prefix}"
+        address = "${local.linux_dummy_ips[count.index]}/${var.cidr_prefix}"
         gateway = var.gateway_ip
       }
     }

@@ -1,10 +1,12 @@
-# Cluster A — Off-site Linux LAN Gateway (single host on appliance VLAN)
-# Only ONE lan gateway per off-site LAN. A second one loops the group.
-# If multi-homed (LAN NIC + VPN/ExpressRoute NIC), set rp_filter=2 or 0 on lan_iface.
+# Off-site Linux LAN Gateway (single host attached to an appliance L2 VLAN)
+# Bridges wire IPv4 multicast on lan_iface to the cloud reflector over unicast UDP.
+# Only ONE lan gateway per off-site LAN — a second one loops traffic through the reflector.
+# On multi-homed hosts (LAN NIC + WAN/VPN NIC), set rp_filter=2 or 0 on lan_iface.
 
 role = lan
 cluster_id = 1001
-gateway_id = 301
+gateway_id = auto
+# gateway_id_file = /var/lib/group-plane/gateway_id
 
 bind_addr = 0.0.0.0
 data_port = 7000
@@ -21,5 +23,6 @@ hb_interval_ms = 1000
 hb_miss_limit = 3
 log_level = info
 
+# Static appliance groups (LAN mode joins these so send-only appliances are received)
 group = feed-a 5000 239.1.1.10
 group = feed-b 5001 239.1.1.11

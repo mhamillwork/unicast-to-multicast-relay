@@ -39,6 +39,11 @@ static uint32_t get_be32(const uint8_t *p)
 	return ntohl(be);
 }
 
+static bool is_mcast_host(uint32_t ip_host)
+{
+	return (ip_host & 0xf0000000U) == 0xe0000000U;
+}
+
 size_t gp_encode_data(uint8_t *dst, size_t dst_cap,
 		      const struct gp_data_hdr *hdr,
 		      const uint8_t *payload)
@@ -54,11 +59,12 @@ size_t gp_encode_data(uint8_t *dst, size_t dst_cap,
 	if (total > dst_cap)
 		return 0;
 
-	put_be32(dst + 0, GP_DATA_MAGIC);
+	put_be32(dst + 0, hdr->is_l3 ? GP_DATA_L3_MAGIC : GP_DATA_MAGIC);
 	put_be32(dst + 4, hdr->cluster_id);
 	put_be32(dst + 8, hdr->sender_id);
-	put_be16(dst + 12, hdr->group_port);
-	put_be16(dst + 14, hdr->payload_len);
+	put_be32(dst + 12, hdr->group_ip);
+	put_be16(dst + 16, hdr->is_l3 ? 0U : hdr->group_port);
+	put_be16(dst + 18, hdr->payload_len);
 
 	if (hdr->payload_len > 0)
 		memcpy(dst + GP_DATA_HDR_LEN, payload, hdr->payload_len);
@@ -77,16 +83,26 @@ int gp_decode_data(const uint8_t *src, size_t src_len,
 		return -1;
 
 	magic = get_be32(src + 0);
-	if (magic != GP_DATA_MAGIC)
+	if (magic == GP_DATA_MAGIC) {
+		hdr->is_l3 = false;
+	} else if (magic == GP_DATA_L3_MAGIC) {
+		hdr->is_l3 = true;
+	} else {
 		return -1;
+	}
 
 	hdr->cluster_id = get_be32(src + 4);
 	hdr->sender_id = get_be32(src + 8);
-	hdr->group_port = get_be16(src + 12);
-	plen = get_be16(src + 14);
+	hdr->group_ip = get_be32(src + 12);
+	hdr->group_port = hdr->is_l3 ? 0U : get_be16(src + 16);
+	plen = get_be16(src + 18);
 	hdr->payload_len = plen;
 
-	if (hdr->cluster_id == 0 || hdr->sender_id == 0 || hdr->group_port == 0)
+	if (hdr->cluster_id == 0 || hdr->sender_id == 0)
+		return -1;
+	if (!hdr->is_l3 && hdr->group_port == 0)
+		return -1;
+	if (hdr->is_l3 && !is_mcast_host(hdr->group_ip))
 		return -1;
 	if (src_len != GP_DATA_HDR_LEN + (size_t)plen)
 		return -1;
@@ -102,11 +118,19 @@ size_t gp_encode_ctrl(uint8_t *dst, size_t dst_cap,
 {
 	size_t total;
 	uint16_t i;
+	uint8_t chunk_total;
+	uint8_t chunk_idx;
 
 	if (!dst || !msg || msg->group_count > GP_MAX_GROUPS)
 		return 0;
 
-	total = GP_CTRL_HDR_LEN + (size_t)msg->group_count * sizeof(uint16_t);
+	chunk_total = (msg->chunk_total == 0) ? 1U : msg->chunk_total;
+	chunk_idx = msg->chunk_idx;
+	if (chunk_total > GP_CTRL_MAX_CHUNKS || chunk_idx >= chunk_total)
+		return 0;
+
+	total = GP_CTRL_HDR_LEN +
+		(size_t)msg->group_count * GP_CTRL_GROUP_ENTRY_LEN;
 	if (total > dst_cap)
 		return 0;
 
@@ -117,12 +141,17 @@ size_t gp_encode_ctrl(uint8_t *dst, size_t dst_cap,
 	put_be16(dst + 16, msg->data_port);
 	put_be16(dst + 18, msg->group_count);
 	dst[20] = msg->type;
-	dst[21] = 0;
-	dst[22] = 0;
-	dst[23] = 0;
+	dst[21] = chunk_idx;
+	dst[22] = chunk_total;
+	dst[23] = msg->flags;
 
-	for (i = 0; i < msg->group_count; i++)
-		put_be16(dst + GP_CTRL_HDR_LEN + i * 2U, msg->groups[i]);
+	for (i = 0; i < msg->group_count; i++) {
+		size_t off = GP_CTRL_HDR_LEN +
+			     (size_t)i * GP_CTRL_GROUP_ENTRY_LEN;
+
+		put_be32(dst + off, msg->groups[i].ip);
+		put_be16(dst + off + 4, msg->groups[i].port);
+	}
 
 	return total;
 }
@@ -148,19 +177,36 @@ int gp_decode_ctrl(const uint8_t *src, size_t src_len,
 	count = get_be16(src + 18);
 	msg->group_count = count;
 	msg->type = src[20];
+	msg->chunk_idx = src[21];
+	msg->chunk_total = (src[22] == 0) ? 1U : src[22];
+	msg->flags = src[23];
 
 	if (msg->cluster_id == 0)
 		return -1;
 	if (msg->type != GP_CTRL_HB && msg->type != GP_CTRL_HB_ACK)
 		return -1;
+	if (msg->chunk_total > GP_CTRL_MAX_CHUNKS ||
+	    msg->chunk_idx >= msg->chunk_total)
+		return -1;
 	if (count > GP_MAX_GROUPS)
 		return -1;
-	if (src_len != GP_CTRL_HDR_LEN + (size_t)count * sizeof(uint16_t))
+	if (src_len != GP_CTRL_HDR_LEN +
+		       (size_t)count * GP_CTRL_GROUP_ENTRY_LEN)
 		return -1;
 
 	for (i = 0; i < count; i++) {
-		msg->groups[i] = get_be16(src + GP_CTRL_HDR_LEN + i * 2U);
-		if (msg->groups[i] == 0)
+		size_t off = GP_CTRL_HDR_LEN +
+			     (size_t)i * GP_CTRL_GROUP_ENTRY_LEN;
+		uint32_t ip = get_be32(src + off);
+		uint16_t port = get_be16(src + off + 4);
+
+		msg->groups[i].ip = ip;
+		msg->groups[i].port = port;
+		/*
+		 * Port 0 is valid only for L3 multicast group subscriptions
+		 * (ip in 224.0.0.0/4).
+		 */
+		if (port == 0 && !is_mcast_host(ip))
 			return -1;
 	}
 

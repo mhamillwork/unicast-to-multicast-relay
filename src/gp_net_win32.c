@@ -6,8 +6,10 @@
 #include <ws2tcpip.h>
 #include <mswsock.h>
 #include <windows.h>
+#include <wincrypt.h>
 
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "gp_log.h"
@@ -51,6 +53,154 @@ bool gp_sockaddr_eq(const struct sockaddr_in *a, const struct sockaddr_in *b)
 uint64_t gp_now_ms(void)
 {
 	return (uint64_t)GetTickCount64();
+}
+
+int gp_resolve_ipv4(const char *host, struct in_addr *out)
+{
+	struct addrinfo hints;
+	struct addrinfo *res = NULL;
+	struct addrinfo *it;
+	int rc;
+
+	if (!host || !out || host[0] == '\0')
+		return -1;
+
+	if (inet_pton(AF_INET, host, out) == 1)
+		return 0;
+
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_DGRAM;
+
+	rc = getaddrinfo(host, NULL, &hints, &res);
+	if (rc != 0) {
+		gp_warn("DNS resolve failed for '%s': err=%d", host, rc);
+		return -1;
+	}
+
+	for (it = res; it != NULL; it = it->ai_next) {
+		if (it->ai_family == AF_INET && it->ai_addr) {
+			const struct sockaddr_in *sin =
+				(const struct sockaddr_in *)it->ai_addr;
+
+			*out = sin->sin_addr;
+			freeaddrinfo(res);
+			return 0;
+		}
+	}
+
+	freeaddrinfo(res);
+	return -1;
+}
+
+static uint32_t fnv1a_32(const uint8_t *data, size_t len)
+{
+	uint32_t h = 2166136261U;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		h ^= data[i];
+		h *= 16777619U;
+	}
+	return h;
+}
+
+int gp_route_src_ipv4(struct in_addr dst, struct in_addr *src_out)
+{
+	SOCKET s;
+	struct sockaddr_in sa;
+	struct sockaddr_in local;
+	int slen = sizeof(local);
+
+	if (!src_out || dst.s_addr == 0)
+		return -1;
+
+	s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (s == INVALID_SOCKET)
+		return -1;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_addr = dst;
+	sa.sin_port = htons(GP_DEFAULT_CTRL_PORT);
+
+	if (connect(s, (const struct sockaddr *)&sa, sizeof(sa)) == SOCKET_ERROR ||
+	    getsockname(s, (struct sockaddr *)&local, &slen) == SOCKET_ERROR) {
+		closesocket(s);
+		return -1;
+	}
+
+	closesocket(s);
+	*src_out = local.sin_addr;
+	return 0;
+}
+
+static bool win_load_id_file(const char *path, uint32_t *out)
+{
+	FILE *fp;
+	unsigned long long v = 0;
+
+	if (!path || path[0] == '\0')
+		return false;
+	fp = fopen(path, "r");
+	if (!fp)
+		return false;
+	if (fscanf(fp, "%llu", &v) == 1 && v > 0 && v <= 0xffffffffULL) {
+		*out = (uint32_t)v;
+		fclose(fp);
+		return true;
+	}
+	fclose(fp);
+	return false;
+}
+
+static void win_save_id_file(const char *path, uint32_t id)
+{
+	FILE *fp;
+
+	if (!path || path[0] == '\0')
+		return;
+	fp = fopen(path, "w");
+	if (!fp) {
+		gp_warn("could not write gateway_id_file '%s'", path);
+		return;
+	}
+	fprintf(fp, "%u\n", id);
+	fclose(fp);
+}
+
+uint32_t gp_auto_gateway_id(const char *id_file)
+{
+	uint32_t id = 0;
+	HCRYPTPROV hprov = 0;
+	bool got_rng = false;
+
+	if (win_load_id_file(id_file, &id))
+		return id;
+
+	if (CryptAcquireContextA(&hprov, NULL, NULL, PROV_RSA_FULL,
+				 CRYPT_VERIFYCONTEXT | CRYPT_SILENT)) {
+		if (CryptGenRandom(hprov, sizeof(id), (BYTE *)&id) && id != 0)
+			got_rng = true;
+		CryptReleaseContext(hprov, 0);
+	}
+
+	if (!got_rng) {
+		char hbuf[256];
+		DWORD sz = (DWORD)sizeof(hbuf);
+		uint32_t h;
+
+		memset(hbuf, 0, sizeof(hbuf));
+		if (!GetComputerNameA(hbuf, &sz))
+			strcpy(hbuf, "group-plane-win");
+		h = fnv1a_32((const uint8_t *)hbuf, strlen(hbuf));
+		h ^= (uint32_t)GetCurrentProcessId() * 2654435761U;
+		h ^= (uint32_t)GetTickCount64();
+		id = (h == 0) ? 1U : h;
+	}
+
+	win_save_id_file(id_file, id);
+	return id;
 }
 
 static void configure_udp_common(SOCKET s)
@@ -209,7 +359,7 @@ err_close:
 	return INVALID_SOCKET;
 }
 
-int gp_run_reflector(const struct gp_config *cfg)
+int gp_run_reflector(struct gp_config *cfg)
 {
 	(void)cfg;
 	gp_err("reflector role is supported on Linux VMs; run gateway roles "

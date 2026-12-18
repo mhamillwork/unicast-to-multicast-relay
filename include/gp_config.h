@@ -22,6 +22,10 @@
 #include "gp_proto.h"
 
 #define GP_NAME_MAX	64
+#define GP_HOST_MAX	256
+#define GP_PATH_MAX	512
+
+#define GP_DEFAULT_IGMP_QUERY_MS	10000U
 
 enum gp_role {
 	GP_ROLE_NONE = 0,
@@ -29,10 +33,13 @@ enum gp_role {
 	GP_ROLE_NODE,
 	GP_ROLE_CLOUD,
 	GP_ROLE_LAN,
+	GP_ROLE_TUN,
 };
 
 struct gp_reflector_ep {
 	bool		configured;
+	char		host[GP_HOST_MAX];	/* IPv4 literal or DNS name */
+	bool		has_ip;			/* true if parsed as IPv4 */
 	struct in_addr	ip;
 	uint16_t	data_port;
 	uint16_t	ctrl_port;
@@ -51,9 +58,14 @@ struct gp_static_member_cfg {
 };
 
 struct gp_config {
+	char			config_path[GP_PATH_MAX];
+
 	enum gp_role		role;
+	bool			any_cluster;	/* reflector: cluster_id = any */
 	uint32_t		cluster_id;
+	bool			auto_gateway_id;/* gateway_id = auto */
 	uint32_t		gateway_id;
+	char			gateway_id_file[GP_PATH_MAX];
 
 	struct in_addr		bind_addr;
 	uint16_t		data_port;
@@ -67,10 +79,18 @@ struct gp_config {
 	struct in_addr		mcast_addr;	/* Windows KM-TEST / LAN IP */
 	uint8_t			lan_ttl;
 
+	char			tun_iface[IFNAMSIZ];
+	bool			has_tun_addr;
+	struct in_addr		tun_addr;
+	uint32_t		igmp_query_ms;
+
 	uint16_t		max_payload;
 	uint32_t		hb_interval_ms;
 	uint32_t		hb_miss_limit;
 	enum gp_log_level	log_level;
+
+	bool			auto_discover;		/* Linux /proc scan */
+	bool			advertise_active_only;	/* prune idle groups */
 
 	struct gp_group_cfg	groups[GP_MAX_GROUPS];
 	size_t			group_count;

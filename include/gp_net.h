@@ -24,6 +24,10 @@ typedef int gp_sock_t;
 int gp_net_init(void);
 void gp_net_cleanup(void);
 
+int gp_resolve_ipv4(const char *host, struct in_addr *out);
+int gp_route_src_ipv4(struct in_addr dst, struct in_addr *src_out);
+uint32_t gp_auto_gateway_id(const char *id_file);
+
 #ifdef _WIN32
 gp_sock_t gp_win_udp_open_bind(struct in_addr addr, uint16_t port,
 			       bool reuse_addr, uint16_t *bound_port_out);
@@ -32,6 +36,10 @@ gp_sock_t gp_win_mcast_open_rx(struct in_addr group, uint16_t port,
 gp_sock_t gp_win_mcast_open_tx(struct in_addr iface_ip, uint8_t ttl,
 			       uint16_t *bound_port_out);
 void gp_win_request_stop(void);
+void gp_win_request_reload(void);
+bool gp_win_consume_reload(void);
+bool gp_win_is_stopping(void);
+void gp_win_reset_signals(void);
 #else
 int gp_udp_open_bind(struct in_addr addr, uint16_t port, bool reuse_addr,
 		     uint16_t *bound_port_out);
@@ -44,6 +52,7 @@ int gp_iface_info(const char *ifname, struct in_addr *ip_out,
 		  unsigned int *ifindex_out);
 
 int gp_timerfd_create_ms(uint32_t interval_ms);
+int gp_timerfd_set_ms(int fd, uint32_t interval_ms);
 int gp_signalfd_create(void);
 #endif
 
@@ -52,7 +61,8 @@ bool gp_is_multicast_ipv4(struct in_addr addr);
 bool gp_sockaddr_eq(const struct sockaddr_in *a, const struct sockaddr_in *b);
 
 /* Role entry points */
-int gp_run_reflector(const struct gp_config *cfg);
-int gp_run_gateway(const struct gp_config *cfg);
+int gp_run_reflector(struct gp_config *cfg);
+int gp_run_gateway(struct gp_config *cfg);
+int gp_run_tun(struct gp_config *cfg);
 
 #endif /* GP_NET_H */

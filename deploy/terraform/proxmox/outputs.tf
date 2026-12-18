@@ -3,9 +3,9 @@ output "reflector_ips" {
   value       = var.enable_standby_reflector ? [var.reflector_active_ip, var.reflector_standby_ip] : [var.reflector_active_ip]
 }
 
-output "linux_dummy_ip" {
-  description = "Static IP of the Proxmox dummy Linux VM"
-  value       = local.deploy_linux ? var.linux_dummy_ip : null
+output "linux_dummy_ips" {
+  description = "Static IPv4 addresses of the Proxmox dummy Linux VMs"
+  value       = local.linux_dummy_ips
 }
 
 output "windows_dummy_vm_id" {
