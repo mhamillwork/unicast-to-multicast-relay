@@ -29,6 +29,7 @@ Compile and test
    make all          # produces bin/group-plane, bin/gpctl, bin/mcast-dummy-driver
    make test         # runs unit tests (proto, config, log, igmp) + tests/test_e2e.sh
    make test-tun     # runs multi-container Linux L3 TUN E2E suite (tests/test_tun_e2e.sh)
+   make test-qemu    # runs rootless 3-VM QEMU/KVM E2E suite (tests/qemu/test-qemu-vm.sh --mode tun|cloud|all)
    make sanitize     # runs unit + E2E tests under AddressSanitizer + UBSan
    make clean        # removes build/, build-win/, and bin/
 
@@ -167,10 +168,19 @@ built-in IGMPv2/v3 querier/snooper with zero static ``group =`` lines.
   ``C:\Program Files\group-plane\``, copy ``configs/tun-gw.conf.example``
   to ``C:\ProgramData\group-plane\tun.conf``, and run
   ``.\deploy\windows\azure-vm-tun-setup.ps1 -InstallService``.
-- **Kubernetes pod sidecar:** Deploy ``deploy/k8s/pod-sidecar-tun.yaml``
-  (uses ``/dev/net/tun`` with ``CAP_NET_ADMIN`` via a TUN device plugin
-  such as ``squat.ai/tun``, or ``privileged: true`` with bare
-  ``hostPath`` on cgroups v2 runtimes). Verified by
+- **Kubernetes pod sidecar (Helm / ``helmfile`` or standalone YAML):**
+  Deploy the ``deploy/k8s/charts/group-plane/`` Helm chart (replicates
+  the shared ``group-plane-config`` ``ConfigMap`` across
+  ``targetNamespaces``; ``reflector.enabled=false`` by default for
+  external VM reflectors, or ``true`` for K8s-only/dev clusters). Attach
+  the K8s >= 1.29 native sidecar (``initContainers`` +
+  ``restartPolicy: Always`` + ``gp0`` ``startupProbe``) to existing app
+  charts either via ``helmfile`` ``strategicMergePatches``
+  (``deploy/k8s/helmfile/patches/tun-native-sidecar.yaml``) or the
+  ``deploy/k8s/charts/group-plane-sidecar/`` Helm library chart. See
+  ``deploy/k8s/helmfile/helmfile.yaml.example`` and standalone
+  ``deploy/k8s/pod-sidecar-tun.yaml``. Verified by
+  ``bash tests/k8s/test-kind-helm.sh`` and
   ``bash tests/k8s/test-kind-tun.sh``.
 
 2b. AKS Pod sidecar (cloud mode — L4 loopback fallback)

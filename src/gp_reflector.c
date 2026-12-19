@@ -955,6 +955,8 @@ int gp_run_reflector(struct gp_config *cfg)
 			gp_log_level_name(gp_log_get_level()));
 	}
 
+	gp_sd_notify_ready();
+
 	while (running) {
 		int nfds = epoll_wait(epfd, events, REF_MAX_EVENTS, -1);
 		int i;

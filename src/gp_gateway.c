@@ -1338,6 +1338,7 @@ int gp_run_gateway(struct gp_config *cfg)
 		gp_log_level_name(gp_log_get_level()));
 
 	send_heartbeat(ctx);
+	gp_sd_notify_ready();
 
 	while (running) {
 		int nfds = epoll_wait(ctx->epfd, events, GW_MAX_EVENTS, -1);

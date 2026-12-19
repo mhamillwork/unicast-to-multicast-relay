@@ -266,6 +266,16 @@ static int setup_tun_device(struct tun_ctx *ctx)
 	}
 	snprintf(ctx->tun_name, sizeof(ctx->tun_name), "%s", ifr.ifr_name);
 
+	/*
+	 * Persist the TUN netdev across daemon restarts/upgrades so its
+	 * ifindex, IPv4 address, routes, and running applications'
+	 * IP_ADD_MEMBERSHIP subscriptions survive systemctl restart.
+	 */
+	if (ioctl(fd, TUNSETPERSIST, 1) < 0) {
+		gp_warn("ioctl(TUNSETPERSIST, '%s') failed: %s",
+			ctx->tun_name, strerror(errno));
+	}
+
 	ioctl_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (ioctl_fd < 0) {
 		ret = -errno;
@@ -284,30 +294,56 @@ static int setup_tun_device(struct tun_ctx *ctx)
 		goto err_close;
 	}
 
-	/* Assign IPv4 /32 address so outbound mcast carries real host/pod IP */
+	/* Assign IPv4 /32 address only if unset or changed (preserves existing
+	 * routes and apps' IP_ADD_MEMBERSHIP across persistent TUN restarts). */
 	ctx->tun_ip = pick_auto_tun_ip(ctx);
-	memset(&ifr, 0, sizeof(ifr));
-	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", ctx->tun_name);
-	sin = (struct sockaddr_in *)&ifr.ifr_addr;
-	sin->sin_family = AF_INET;
-	sin->sin_addr = ctx->tun_ip;
-	if (ioctl(ioctl_fd, SIOCSIFADDR, &ifr) < 0) {
-		ret = -errno;
-		gp_err("SIOCSIFADDR(%s) failed: %s",
-		       ctx->tun_name, strerror(errno));
-		goto err_close;
-	}
+	{
+		bool need_addr = true;
 
-	memset(&ifr, 0, sizeof(ifr));
-	snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", ctx->tun_name);
-	sin = (struct sockaddr_in *)&ifr.ifr_netmask;
-	sin->sin_family = AF_INET;
-	sin->sin_addr.s_addr = htonl(0xffffffffU); /* /32: never steals unicast */
-	if (ioctl(ioctl_fd, SIOCSIFNETMASK, &ifr) < 0) {
-		ret = -errno;
-		gp_err("SIOCSIFNETMASK(%s) failed: %s",
-		       ctx->tun_name, strerror(errno));
-		goto err_close;
+		memset(&ifr, 0, sizeof(ifr));
+		snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", ctx->tun_name);
+		if (ioctl(ioctl_fd, SIOCGIFADDR, &ifr) == 0) {
+			sin = (struct sockaddr_in *)&ifr.ifr_addr;
+			if (sin->sin_family == AF_INET &&
+			    sin->sin_addr.s_addr == ctx->tun_ip.s_addr) {
+				memset(&ifr, 0, sizeof(ifr));
+				snprintf(ifr.ifr_name, sizeof(ifr.ifr_name),
+					 "%s", ctx->tun_name);
+				if (ioctl(ioctl_fd, SIOCGIFNETMASK, &ifr) == 0) {
+					sin = (struct sockaddr_in *)&ifr.ifr_netmask;
+					if (sin->sin_addr.s_addr == htonl(0xffffffffU))
+						need_addr = false;
+				}
+			}
+		}
+
+		if (need_addr) {
+			memset(&ifr, 0, sizeof(ifr));
+			snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s",
+				 ctx->tun_name);
+			sin = (struct sockaddr_in *)&ifr.ifr_addr;
+			sin->sin_family = AF_INET;
+			sin->sin_addr = ctx->tun_ip;
+			if (ioctl(ioctl_fd, SIOCSIFADDR, &ifr) < 0) {
+				ret = -errno;
+				gp_err("SIOCSIFADDR(%s) failed: %s",
+				       ctx->tun_name, strerror(errno));
+				goto err_close;
+			}
+
+			memset(&ifr, 0, sizeof(ifr));
+			snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s",
+				 ctx->tun_name);
+			sin = (struct sockaddr_in *)&ifr.ifr_netmask;
+			sin->sin_family = AF_INET;
+			sin->sin_addr.s_addr = htonl(0xffffffffU);
+			if (ioctl(ioctl_fd, SIOCSIFNETMASK, &ifr) < 0) {
+				ret = -errno;
+				gp_err("SIOCSIFNETMASK(%s) failed: %s",
+				       ctx->tun_name, strerror(errno));
+				goto err_close;
+			}
+		}
 	}
 
 	/* Bring interface UP with IFF_MULTICAST (and NOT IFF_LOOPBACK) */
@@ -1018,6 +1054,7 @@ int gp_run_tun(struct gp_config *cfg)
 	/* Prime IGMP snooper and reflector registration immediately */
 	send_igmp_query(ctx);
 	send_heartbeat(ctx);
+	gp_sd_notify_ready();
 
 	while (running) {
 		int nfds = epoll_wait(ctx->epfd, events, TUN_MAX_EVENTS, -1);

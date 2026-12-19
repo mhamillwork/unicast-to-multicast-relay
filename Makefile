@@ -72,7 +72,7 @@ TARGET_WIN_DUMMY  := $(BINDIR)/mcast-dummy-driver.exe
 
 TEST_BINS := $(OBJDIR)/test_proto $(OBJDIR)/test_config $(OBJDIR)/test_log $(OBJDIR)/test_igmp
 
-.PHONY: all windows clean test test-unit test-e2e test-tun sanitize install uninstall
+.PHONY: all windows clean test test-unit test-e2e test-tun test-qemu sanitize install uninstall
 
 all: $(TARGET_DAEMON) $(TARGET_CTL) $(TARGET_DUMMY)
 
@@ -117,6 +117,9 @@ $(OBJDIR)/test_log: tests/test_log.c $(CORE_OBJS) | $(OBJDIR)
 $(OBJDIR)/test_igmp: tests/test_igmp.c $(OBJDIR)/gp_igmp.o | $(OBJDIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
 
+$(OBJDIR)/tun-probe: tests/tun_probe.c | $(OBJDIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^
+
 test-unit: $(TEST_BINS)
 	./$(OBJDIR)/test_proto
 	./$(OBJDIR)/test_config
@@ -128,6 +131,9 @@ test-e2e: all
 
 test-tun:
 	bash tests/test_tun_e2e.sh
+
+test-qemu:
+	bash tests/qemu/test-qemu-vm.sh
 
 test: test-unit test-e2e
 

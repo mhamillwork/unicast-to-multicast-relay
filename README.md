@@ -24,7 +24,7 @@ Run one role per host or pod. Each cluster uses its own `cluster_id` and active/
 
 | Component | Deployment | Starting Point |
 | --- | --- | --- |
-| **L3 Virtual NIC (`tun`) — Primary** | Linux VMs (`/dev/net/tun`), Windows VMs (`wintun.dll`), and K8s sidecar pods — zero static groups, real remote `src_ip:src_port`, jumbo UDP fragmentation | [`configs/tun-gw.conf.example`](configs/tun-gw.conf.example), [`deploy/k8s/pod-sidecar-tun.yaml`](deploy/k8s/pod-sidecar-tun.yaml) |
+| **L3 Virtual NIC (`tun`) — Primary** | Linux VMs (`/dev/net/tun`), Windows VMs (`wintun.dll`), and K8s native sidecar pods (Helm + `helmfile`) — zero static groups, real remote `src_ip:src_port`, jumbo UDP fragmentation | [`configs/tun-gw.conf.example`](configs/tun-gw.conf.example), [`deploy/k8s/charts/group-plane/`](deploy/k8s/charts/group-plane/), [`deploy/k8s/helmfile/helmfile.yaml.example`](deploy/k8s/helmfile/helmfile.yaml.example), [`deploy/k8s/pod-sidecar-tun.yaml`](deploy/k8s/pod-sidecar-tun.yaml) |
 | **L4 Loopback (`cloud`) — Fallback** | Restricted K8s sidecar pods or VMs without `/dev/net/tun` or `wintun.dll` (`lo` on Linux, KM-TEST Loopback on Windows) | [`deploy/k8s/pod-sidecar.yaml`](deploy/k8s/pod-sidecar.yaml), [`configs/cloud-gw.conf.example`](configs/cloud-gw.conf.example), [`configs/cloud-gw-win.conf.example`](configs/cloud-gw-win.conf.example) |
 | **Reflector** (`reflector`) | Active + standby Linux VMs (or K8s `ClusterIP` Service) per cluster | [`configs/reflector.conf.example`](configs/reflector.conf.example) |
 | **Off-site LAN node** (`lan`) | Single Linux host on the appliance L2 VLAN bridging wire `239` to the reflector | [`configs/lan-gw.conf.example`](configs/lan-gw.conf.example) |
@@ -42,7 +42,9 @@ make all                         # builds bin/group-plane, bin/gpctl, bin/mcast-
 make test                        # unit tests (proto, config, log, igmp) + L4 E2E tests
 make sanitize                    # unit + L4 E2E tests under ASan + UBSan
 make test-tun                    # multi-container Linux L3 TUN E2E suite (Docker + /dev/net/tun)
+make test-qemu                   # rootless 3-VM QEMU/KVM E2E suite (systemd, nftables, SIGHUP, reboot; --mode tun|cloud|all)
 bash tests/k8s/test-kind-tun.sh  # 2-worker kind Kubernetes L3 TUN + ClusterIP Service test
+bash tests/k8s/test-kind-helm.sh # 2-worker kind Helm charts + native sidecar cross-namespace test
 sudo make install                # installs group-plane and gpctl to /usr/local/bin
 ```
 

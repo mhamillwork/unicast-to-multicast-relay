@@ -88,12 +88,14 @@ write_files:
       Requires=group-plane-net.service
 
       [Service]
-      Type=simple
+      Type=notify
       ExecStartPre=/usr/local/bin/group-plane -t -c /etc/group-plane/%i.conf
       ExecStart=/usr/local/bin/group-plane -c /etc/group-plane/%i.conf
+      ExecReload=/bin/kill -HUP $MAINPID
       Restart=always
       RestartSec=1s
       LimitNOFILE=65536
+      StateDirectory=group-plane
       NoNewPrivileges=yes
       ProtectSystem=strict
       ProtectHome=yes
@@ -121,7 +123,7 @@ write_files:
 
 runcmd:
   - |
-    set -euxo pipefail
+    set -eux
     if [ -n "${artifact_base_url}" ]; then
       curl -fsSL "${artifact_base_url}/group-plane" -o /usr/local/bin/group-plane
       curl -fsSL "${artifact_base_url}/mcast-dummy-driver" -o /usr/local/bin/mcast-dummy-driver

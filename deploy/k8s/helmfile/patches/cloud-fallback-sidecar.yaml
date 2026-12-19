@@ -1,0 +1,55 @@
+# Strategic merge patch injecting the Layer-4 loopback fallback sidecar
+# (for restricted clusters that forbid /dev/net/tun).
+# Requires group-plane chart deployed with gateway.mode=cloud.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: my-multicast-app
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: mcast-lo-setup
+          image: ghcr.io/example/group-plane:1.0.0
+          securityContext:
+            capabilities:
+              add:
+                - NET_ADMIN
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              ip link set lo multicast on
+              ip route replace 239.0.0.0/8 dev lo
+        - name: group-plane
+          image: ghcr.io/example/group-plane:1.0.0
+          restartPolicy: Always
+          env:
+            - name: GP_LOG_LEVEL
+              value: "info"
+          args:
+            - "-c"
+            - "/etc/group-plane/cloud.conf"
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "ip route get 239.1.1.1 | grep -q 'dev lo'"
+            initialDelaySeconds: 0
+            periodSeconds: 1
+            failureThreshold: 30
+          volumeMounts:
+            - name: gp-config
+              mountPath: /etc/group-plane
+              readOnly: true
+          resources:
+            requests:
+              cpu: 25m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+      volumes:
+        - name: gp-config
+          configMap:
+            name: group-plane-config

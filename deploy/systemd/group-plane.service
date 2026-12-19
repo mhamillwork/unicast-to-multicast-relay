@@ -4,7 +4,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
 ExecStartPre=/usr/local/bin/group-plane -t -c /etc/group-plane/%i.conf
 ExecStart=/usr/local/bin/group-plane -c /etc/group-plane/%i.conf
 ExecReload=/bin/kill -HUP $MAINPID

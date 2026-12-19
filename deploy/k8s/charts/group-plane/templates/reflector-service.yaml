@@ -1,0 +1,43 @@
+{{- if .Values.reflector.enabled }}
+{{- $roles := list "active" }}
+{{- if .Values.reflector.standby.enabled }}
+{{- $roles = append $roles "standby" }}
+{{- end }}
+{{- range $role := $roles }}
+{{- $name := printf "%s-reflector" (include "group-plane.fullname" $) }}
+{{- if eq $role "standby" }}
+{{- $name = printf "%s-reflector-standby" (include "group-plane.fullname" $) }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: reflector-{{ $role }}
+  {{- with $.Values.reflector.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $.Values.reflector.service.type }}
+  {{- if or (eq $.Values.reflector.service.type "LoadBalancer") (eq $.Values.reflector.service.type "NodePort") }}
+  externalTrafficPolicy: {{ default "Local" $.Values.reflector.service.externalTrafficPolicy }}
+  {{- end }}
+  selector:
+    app.kubernetes.io/name: {{ include "group-plane.name" $ }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: reflector-{{ $role }}
+  ports:
+    - name: gp-data
+      port: {{ $.Values.reflector.dataPort }}
+      targetPort: gp-data
+      protocol: UDP
+    - name: gp-ctrl
+      port: {{ $.Values.reflector.ctrlPort }}
+      targetPort: gp-ctrl
+      protocol: UDP
+{{- end }}
+{{- end }}

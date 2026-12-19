@@ -54,6 +54,7 @@ int gp_iface_info(const char *ifname, struct in_addr *ip_out,
 int gp_timerfd_create_ms(uint32_t interval_ms);
 int gp_timerfd_set_ms(int fd, uint32_t interval_ms);
 int gp_signalfd_create(void);
+void gp_sd_notify_ready(void);
 #endif
 
 uint64_t gp_now_ms(void);

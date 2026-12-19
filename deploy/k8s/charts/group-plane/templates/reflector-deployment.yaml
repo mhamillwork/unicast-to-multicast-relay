@@ -1,0 +1,84 @@
+{{- if .Values.reflector.enabled }}
+{{- $roles := list "active" }}
+{{- if .Values.reflector.standby.enabled }}
+{{- $roles = append $roles "standby" }}
+{{- end }}
+{{- range $role := $roles }}
+{{- $name := printf "%s-reflector" (include "group-plane.fullname" $) }}
+{{- if eq $role "standby" }}
+{{- $name = printf "%s-reflector-standby" (include "group-plane.fullname" $) }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: reflector-{{ $role }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "group-plane.name" $ }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: reflector-{{ $role }}
+  template:
+    metadata:
+      labels:
+        {{- include "group-plane.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: reflector-{{ $role }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/reflector-configmap.yaml") $ | sha256sum }}
+    spec:
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $.Values.reflector.hostNetwork }}
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      {{- end }}
+      containers:
+        - name: reflector
+          image: "{{ $.Values.image.repository }}:{{ $.Values.image.tag }}"
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args:
+            - "-c"
+            - "/etc/group-plane/reflector.conf"
+          ports:
+            - name: gp-data
+              containerPort: {{ $.Values.reflector.dataPort }}
+              protocol: UDP
+            - name: gp-ctrl
+              containerPort: {{ $.Values.reflector.ctrlPort }}
+              protocol: UDP
+          volumeMounts:
+            - name: config
+              mountPath: /etc/group-plane
+              readOnly: true
+          {{- with $.Values.reflector.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "group-plane.fullname" $ }}-reflector-config
+      {{- with $.Values.reflector.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.reflector.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.reflector.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}

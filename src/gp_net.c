@@ -6,6 +6,7 @@
 #include <net/if.h>
 #include <netdb.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/timerfd.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -488,4 +490,37 @@ int gp_signalfd_create(void)
 	}
 
 	return fd;
+}
+
+void gp_sd_notify_ready(void)
+{
+	const char *path = getenv("NOTIFY_SOCKET");
+	struct sockaddr_un sun;
+	size_t plen;
+	socklen_t slen;
+	int fd;
+
+	if (!path || (path[0] != '/' && path[0] != '@'))
+		return;
+	plen = strlen(path);
+	if (plen == 0 || plen >= sizeof(sun.sun_path))
+		return;
+
+	fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return;
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	memcpy(sun.sun_path, path, plen);
+	if (path[0] == '@') {
+		sun.sun_path[0] = '\0';
+		slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + plen);
+	} else {
+		slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + plen + 1);
+	}
+
+	(void)sendto(fd, "READY=1", 7, MSG_NOSIGNAL,
+		     (const struct sockaddr *)&sun, slen);
+	close(fd);
 }

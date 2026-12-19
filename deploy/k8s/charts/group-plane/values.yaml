@@ -1,0 +1,93 @@
+# Default values for group-plane.
+#
+# Production default:
+#   reflector.enabled = false (reflectors run on external Linux VMs in the VNet)
+#   gateway.mode      = tun   (Layer-3 gp0 virtual NIC, zero static groups)
+#
+# Dev / kind / K8s-only clusters:
+#   Set reflector.enabled = true to deploy an in-cluster reflector behind a Service.
+
+image:
+  repository: ghcr.io/example/group-plane
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Namespaces that will receive the shared gateway ConfigMap (group-plane-config).
+# Empty defaults to [ .Release.Namespace ]. List every namespace containing pods
+# that mount the group-plane sidecar (namespaces must already exist).
+targetNamespaces: []
+
+gateway:
+  # ConfigMap name mounted by sidecars in each targetNamespace
+  configMapName: group-plane-config
+  # Gateway mode: "tun" (Layer-3 gp0, recommended) or "cloud" (Layer-4 lo fallback)
+  mode: tun
+  clusterId: 1001
+  gatewayId: auto
+  bindAddr: "0.0.0.0"
+  dataPort: 7000
+  ctrlPort: 7001
+  # External reflector VM endpoints ("<ip_or_host>:<data_port>:<ctrl_port>").
+  # When reflector.enabled=true and reflectorActive is empty, this automatically
+  # resolves to the in-cluster reflector Service DNS name.
+  reflectorActive: "10.10.0.10:7000:7001"
+  reflectorStandby: ""
+  maxPayload: 1350
+  hbIntervalMs: 1000
+  hbMissLimit: 3
+  logLevel: info
+
+  # Layer-3 tun mode settings
+  tun:
+    iface: gp0
+    addr: auto
+    igmpQueryMs: 10000
+
+  # Layer-4 cloud fallback settings (only used when gateway.mode == "cloud")
+  cloud:
+    autoDiscover: true
+    advertiseActiveOnly: false
+    # Optional static groups: list of "<name> <udp_port> <239_addr>"
+    groups: []
+
+reflector:
+  # False by default: production reflectors run on dedicated Linux VMs outside K8s.
+  # Set true for kind/dev clusters or K8s-only deployments.
+  enabled: false
+  # Nonzero 32-bit cluster_id or "any" to isolate multiple clusters by ID
+  clusterId: "1001"
+  bindAddr: "0.0.0.0"
+  dataPort: 7000
+  ctrlPort: 7001
+  maxPayload: 1350
+  hbIntervalMs: 1000
+  hbMissLimit: 3
+  logLevel: info
+  hostNetwork: false
+
+  # Optional dedicated standby reflector Deployment + Service (1 replica each)
+  standby:
+    enabled: false
+
+  service:
+    # ClusterIP for in-cluster pods; LoadBalancer (with externalTrafficPolicy: Local)
+    # when external VMs must reach an in-cluster reflector without SNAT.
+    type: ClusterIP
+    annotations: {}
+    # Automatically defaults to "Local" for LoadBalancer/NodePort if left empty
+    externalTrafficPolicy: ""
+
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

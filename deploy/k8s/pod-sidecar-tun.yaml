@@ -57,9 +57,12 @@ spec:
       labels:
         app: mcast-workload-tun
     spec:
-      containers:
+      # Native sidecar (Kubernetes >= 1.29): startupProbe guarantees gp0 and its
+      # multicast routes are live before the application container starts.
+      initContainers:
         - name: group-plane
           image: ghcr.io/example/group-plane:1.0.0
+          restartPolicy: Always
           securityContext:
             # Use privileged: false + capabilities.add: [NET_ADMIN] when using
             # a TUN device plugin (e.g. resources.limits["squat.ai/tun"]: 1).
@@ -73,12 +76,22 @@ spec:
           args:
             - "-c"
             - "/etc/group-plane/tun.conf"
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "ip route get 239.1.1.1 | grep -q 'dev gp0'"
+            initialDelaySeconds: 0
+            periodSeconds: 1
+            failureThreshold: 30
           volumeMounts:
             - name: gp-config
               mountPath: /etc/group-plane
               readOnly: true
             - name: dev-net-tun
               mountPath: /dev/net/tun
+      containers:
         - name: app
           # Replace with your unmodified IPv4 multicast application image.
           image: ghcr.io/example/group-plane:1.0.0

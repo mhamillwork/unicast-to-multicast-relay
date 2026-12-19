@@ -1,0 +1,6 @@
+apiVersion: v2
+name: group-plane-sidecar
+description: Helm library chart providing K8s >= 1.29 native sidecar and volume templates for group-plane
+type: library
+version: 1.0.0
+appVersion: "1.0.0"

@@ -1,0 +1,77 @@
+# Example helmfile.yaml integrating group-plane into an existing Helm-based K8s stack.
+#
+# Environments:
+#   helmfile -e prod apply   -> uses external Linux reflector VMs (reflector.enabled=false)
+#   helmfile -e dev  apply   -> deploys an in-cluster reflector Service (reflector.enabled=true)
+
+environments:
+  prod:
+    values:
+      - groupPlane:
+          reflectorEnabled: false
+          reflectorActive: "10.10.0.10:7000:7001"
+          reflectorStandby: "10.10.0.11:7000:7001"
+          clusterId: 1001
+          imageRepo: ghcr.io/example/group-plane
+          imageTag: "1.0.0"
+  dev:
+    values:
+      - groupPlane:
+          reflectorEnabled: true
+          # Leave empty to auto-wire to in-cluster group-plane-reflector Service DNS
+          reflectorActive: ""
+          reflectorStandby: ""
+          clusterId: 1001
+          imageRepo: ghcr.io/example/group-plane
+          imageTag: "1.0.0"
+---
+releases:
+  # 1. Deploy shared group-plane-config ConfigMap into every multicast app namespace
+  #    (plus optional in-cluster reflector when reflectorEnabled=true).
+  - name: group-plane
+    namespace: group-plane
+    createNamespace: true
+    chart: ../charts/group-plane
+    values:
+      - image:
+          repository: {{ .Values.groupPlane.imageRepo }}
+          tag: {{ .Values.groupPlane.imageTag | quote }}
+        targetNamespaces:
+          - group-plane
+          - apps
+        gateway:
+          mode: tun
+          clusterId: {{ .Values.groupPlane.clusterId }}
+          reflectorActive: {{ .Values.groupPlane.reflectorActive | quote }}
+          reflectorStandby: {{ .Values.groupPlane.reflectorStandby | quote }}
+        reflector:
+          enabled: {{ .Values.groupPlane.reflectorEnabled }}
+          clusterId: {{ .Values.groupPlane.clusterId | quote }}
+
+  # 2A. Third-party or untouched app Helm chart: attach sidecar with zero edits
+  #     to the upstream chart using helmfile strategicMergePatches.
+  - name: my-multicast-app
+    namespace: apps
+    createNamespace: true
+    chart: ./charts/my-multicast-app
+    needs:
+      - group-plane/group-plane
+    strategicMergePatches:
+      - ./patches/tun-native-sidecar.yaml
+
+  # 2B. Owned app Helm chart using the group-plane-sidecar library chart:
+  #     just toggle groupPlane.enabled=true in values.
+  - name: my-owned-app
+    namespace: apps
+    createNamespace: true
+    chart: ./charts/my-owned-app
+    needs:
+      - group-plane/group-plane
+    values:
+      - groupPlane:
+          enabled: true
+          mode: tun
+          configMapName: group-plane-config
+          image:
+            repository: {{ .Values.groupPlane.imageRepo }}
+            tag: {{ .Values.groupPlane.imageTag | quote }}

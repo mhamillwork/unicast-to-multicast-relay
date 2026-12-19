@@ -1,0 +1,62 @@
+{{- $namespaces := .Values.targetNamespaces }}
+{{- if not $namespaces }}
+{{- $namespaces = list .Release.Namespace }}
+{{- end }}
+{{- $activeEp := include "group-plane.reflectorActiveEndpoint" . }}
+{{- $standbyEp := include "group-plane.reflectorStandbyEndpoint" . }}
+{{- $mode := .Values.gateway.mode }}
+{{- range $ns := $namespaces }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $.Values.gateway.configMapName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "group-plane.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: gateway-config
+data:
+{{- if eq $mode "tun" }}
+  tun.conf: |
+    role = tun
+    cluster_id = {{ $.Values.gateway.clusterId }}
+    gateway_id = {{ $.Values.gateway.gatewayId }}
+    bind_addr = {{ $.Values.gateway.bindAddr }}
+    data_port = {{ $.Values.gateway.dataPort }}
+    ctrl_port = {{ $.Values.gateway.ctrlPort }}
+    reflector_active = {{ $activeEp }}
+    {{- if $standbyEp }}
+    reflector_standby = {{ $standbyEp }}
+    {{- end }}
+    tun_iface = {{ $.Values.gateway.tun.iface }}
+    tun_addr = {{ $.Values.gateway.tun.addr }}
+    igmp_query_ms = {{ $.Values.gateway.tun.igmpQueryMs }}
+    max_payload = {{ $.Values.gateway.maxPayload }}
+    hb_interval_ms = {{ $.Values.gateway.hbIntervalMs }}
+    hb_miss_limit = {{ $.Values.gateway.hbMissLimit }}
+    log_level = {{ $.Values.gateway.logLevel }}
+{{- else if eq $mode "cloud" }}
+  cloud.conf: |
+    role = cloud
+    cluster_id = {{ $.Values.gateway.clusterId }}
+    gateway_id = {{ $.Values.gateway.gatewayId }}
+    bind_addr = {{ $.Values.gateway.bindAddr }}
+    data_port = {{ $.Values.gateway.dataPort }}
+    ctrl_port = {{ $.Values.gateway.ctrlPort }}
+    reflector_active = {{ $activeEp }}
+    {{- if $standbyEp }}
+    reflector_standby = {{ $standbyEp }}
+    {{- end }}
+    max_payload = {{ $.Values.gateway.maxPayload }}
+    hb_interval_ms = {{ $.Values.gateway.hbIntervalMs }}
+    hb_miss_limit = {{ $.Values.gateway.hbMissLimit }}
+    log_level = {{ $.Values.gateway.logLevel }}
+    auto_discover = {{ $.Values.gateway.cloud.autoDiscover }}
+    advertise_active_only = {{ $.Values.gateway.cloud.advertiseActiveOnly }}
+    {{- range $g := $.Values.gateway.cloud.groups }}
+    group = {{ $g }}
+    {{- end }}
+{{- else }}
+{{- fail (printf "Unsupported gateway.mode '%s' (expected 'tun' or 'cloud')" $mode) }}
+{{- end }}
+{{- end }}

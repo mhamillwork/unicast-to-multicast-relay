@@ -1,0 +1,21 @@
+{{- if .Values.reflector.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "group-plane.fullname" . }}-reflector-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reflector
+data:
+  reflector.conf: |
+    role = reflector
+    cluster_id = {{ .Values.reflector.clusterId }}
+    bind_addr = {{ .Values.reflector.bindAddr }}
+    data_port = {{ .Values.reflector.dataPort }}
+    ctrl_port = {{ .Values.reflector.ctrlPort }}
+    max_payload = {{ .Values.reflector.maxPayload }}
+    hb_interval_ms = {{ .Values.reflector.hbIntervalMs }}
+    hb_miss_limit = {{ .Values.reflector.hbMissLimit }}
+    log_level = {{ .Values.reflector.logLevel }}
+{{- end }}
