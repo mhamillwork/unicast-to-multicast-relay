@@ -71,13 +71,7 @@ terraform apply
 
 ### Verify on Proxmox
 
-For a 2-Linux-VM deployment (`dummy_os = "linux"` with 2 entries in `linux_dummy_ips`), run the automated end-to-end verifier (reads IPs from `terraform output`, checks cloud-init, systemd units, `lo` route, `nftables` 239 drop, bidirectional multicast, `SIGUSR1` stats, service restart, and full VM reboot persistence):
-
-```sh
-bash tests/proxmox/verify-proxmox.sh
-```
-
-Or check manually:
+For a 2-Linux-VM deployment (`dummy_os = "linux"` with 2 entries in `linux_dummy_ips`), check manually:
 - `journalctl -u mcast-dummy-driver` on VM 0 (`gp-pve-linux-0`) shows `RX ... payload="dummy node=gp-pve-linux-1 seq=..."` (or `gp-pve-win` when testing Windows)
 - `C:\ProgramData\group-plane\logs\dummy-driver.log` on the Windows dummy VM shows `RX ... payload="dummy node=gp-pve-linux-0 seq=..."`
 - `sudo tcpdump -n -i ens18 net 239.0.0.0/8` on the Linux dummy VM shows **zero** `239` packets on `vmbr0` (all traffic between VMs is unicast UDP `7000`/`7001` via the reflector).

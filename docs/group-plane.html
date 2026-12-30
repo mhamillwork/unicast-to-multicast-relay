@@ -14,7 +14,7 @@
   }
   main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; }
   h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
-  .lead { margin: 0 0 18px; max-width: 74ch; }
+  .lead { margin: 0 0 18px; max-width: 78ch; }
   section {
     background: #fff;
     border: 1px solid #222;
@@ -41,44 +41,187 @@
 <body>
 <main>
   <h1>Group plane on Azure</h1>
-  <p class="lead">Reference network: one AKS cluster, Azure VMs, one reflector VM, and an optional off-site LAN. The VNet never carries 239. Loopback is not a wire. ExpressRoute and VPN Gateway carry unicast only.</p>
+  <p class="lead">Reference network: one AKS cluster, Azure VMs, one reflector, and an optional off-site LAN. The operator picks Cilium mode (default) or sidecar mode (fallback) per cluster. Azure NICs never carry 239. In Cilium mode, 239 is local to the Cilium pod network and to the off-site LAN. ExpressRoute and VPN Gateway carry unicast only.</p>
 
-  <section aria-label="Sheet 1, Azure cluster">
-    <h2>Sheet 1 — Cluster A in Azure</h2>
-    <svg viewBox="0 0 1100 620" role="img" aria-label="AKS, an Azure VM, and an off-site LAN meet at one Azure reflector">
+  <section aria-label="Sheet 1, Cilium mode cluster">
+    <h2>Sheet 1 — Cilium mode (default), snooper plus bridge</h2>
+    <svg viewBox="0 0 1100 640" role="img" aria-label="Cilium mode: Cilium copies in-cluster multicast; one bridge and the reflector reconcile VMs and the outside LAN">
+      <rect x="16" y="16" width="700" height="520" fill="none" stroke="#111" stroke-width="1.5"/>
+      <text x="28" y="36" font-size="14" font-weight="600">Azure VNet — cluster A, Cilium mode</text>
+      <text x="28" y="54" font-size="11">BYOCNI Cilium VXLAN. 239 stays on the pod network. Azure NICs stay unicast.</text>
+
+      <rect x="36" y="72" width="320" height="150" fill="#f7f7f7" stroke="#111"/>
+      <text x="48" y="92" font-size="12" font-weight="600">AKS pod — native 239</text>
+      <text x="48" y="110" font-size="11">No group-plane sidecar. App joins and sends on eth0.</text>
+      <rect x="52" y="128" width="90" height="40" fill="#fff" stroke="#0b6b2a"/>
+      <text x="62" y="152" font-size="12">App on eth0</text>
+      <rect x="200" y="128" width="136" height="40" fill="#fff" stroke="#0b6b2a"/>
+      <text x="214" y="146" font-size="12">Cilium mcast</text>
+      <text x="220" y="160" font-size="10">local + VXLAN copy</text>
+      <line x1="142" y1="148" x2="200" y2="148" stroke="#0b6b2a" stroke-width="2"/>
+      <text x="148" y="142" font-size="10" fill="#0b6b2a">239 pod</text>
+      <text x="48" y="196" font-size="10">gp-igmp snooper DaemonSet is control plane only.</text>
+
+      <rect x="376" y="72" width="310" height="150" fill="#f7f7f7" stroke="#111"/>
+      <text x="388" y="92" font-size="12" font-weight="600">Cluster bridge, active</text>
+      <text x="388" y="110" font-size="11">One Cilium pod. Joins groups the outside wants.</text>
+      <rect x="392" y="128" width="120" height="40" fill="#fff" stroke="#0b6b2a"/>
+      <text x="408" y="152" font-size="12">Join 239</text>
+      <rect x="530" y="128" width="136" height="40" fill="#fff" stroke="#1d4e89"/>
+      <text x="548" y="146" font-size="12">VXLAN unicast</text>
+      <text x="552" y="160" font-size="10">to the reflector</text>
+      <line x1="512" y1="148" x2="530" y2="148" stroke="#1d4e89" stroke-width="2"/>
+      <text x="388" y="196" font-size="10">Standby stays idle until the active health check fails.</text>
+
+      <rect x="220" y="250" width="250" height="64" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="248" y="274" font-size="13" font-weight="600">Reflector</text>
+      <text x="236" y="294" font-size="11">Fan-out to bridge, VMs, and LAN.</text>
+      <rect x="490" y="258" width="170" height="48" fill="#fff" stroke="#111" stroke-dasharray="4 3"/>
+      <text x="512" y="278" font-size="12">Standby reflector</text>
+      <text x="504" y="294" font-size="10">Idle until 3 missed heartbeats</text>
+
+      <rect x="36" y="340" width="310" height="70" fill="#f7f7f7" stroke="#111"/>
+      <text x="48" y="362" font-size="12" font-weight="600">Azure VM gateway — unchanged</text>
+      <text x="48" y="382" font-size="11">Captures local 239. Unicasts to the reflector.</text>
+
+      <line x1="531" y1="168" x2="400" y2="250" stroke="#1d4e89" stroke-width="1.5"/>
+      <line x1="190" y1="340" x2="280" y2="314" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="300" y="230" font-size="10" fill="#1d4e89">unicast on the VNet</text>
+
+      <text x="36" y="430" font-size="12" font-weight="600">ExpressRoute or VPN Gateway</text>
+      <text x="36" y="448" font-size="11">Unicast only. Does not carry 239.</text>
+      <line x1="345" y1="314" x2="345" y2="468" stroke="#1d4e89" stroke-width="1.5"/>
+
+      <rect x="36" y="468" width="640" height="52" fill="#f7f7f7" stroke="#0b6b2a"/>
+      <text x="48" y="488" font-size="12" font-weight="600">Off-site LAN — one lan gateway, unmodified machines</text>
+      <text x="48" y="506" font-size="11">RedHawk / appliance VLAN stays wire 239. The LAN gateway unicasts to the reflector.</text>
+
+      <rect x="740" y="16" width="340" height="520" fill="none" stroke="#111" stroke-width="1.5"/>
+      <text x="756" y="40" font-size="14" font-weight="600">Membership</text>
+      <text x="756" y="68" font-size="12">Bridge joins G on Cilium when</text>
+      <text x="756" y="86" font-size="12">an outside member wants G.</text>
+      <text x="756" y="118" font-size="12">Bridge advertises G to the</text>
+      <text x="756" y="136" font-size="12">reflector when a pod wants G.</text>
+      <text x="756" y="168" font-size="12">A group that only has pod</text>
+      <text x="756" y="186" font-size="12">members stays on Cilium.</text>
+      <rect x="760" y="220" width="300" height="120" fill="#f7f7f7" stroke="#111"/>
+      <text x="776" y="244" font-size="12" font-weight="600">Reflector interest feed</text>
+      <text x="776" y="266" font-size="11">Other gateways’ heartbeats name</text>
+      <text x="776" y="282" font-size="11">the groups the outside wants.</text>
+      <text x="776" y="306" font-size="11">The reflector sends that union</text>
+      <text x="776" y="322" font-size="11">to the active bridge.</text>
+      <text x="756" y="370" font-size="11">Cluster B remains isolated.</text>
+      <text x="756" y="388" font-size="11">Same 239 number does not join</text>
+      <text x="756" y="406" font-size="11">cluster A.</text>
+    </svg>
+    <p class="note">Cilium mode requires Cilium VXLAN, multicast-enabled, and a kernel with the multicast BPF helpers. Managed AKS Cilium stays on sidecar mode. The bridge unicasts VXLAN to the reflector. VMs may use tun or cloud.</p>
+  </section>
+
+  <section aria-label="Sheet 2, Cilium mode paths">
+    <h2>Sheet 2 — Cilium mode data paths</h2>
+    <svg viewBox="0 0 1100 420" role="img" aria-label="Cilium mode paths: pod to pod on Cilium; cluster and outside meet at the bridge and reflector">
+      <text x="16" y="28" font-size="12" font-weight="600">Pod to pod, no outside member</text>
+      <rect x="16" y="40" width="90" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="34" y="62" font-size="12">Pod A</text>
+      <rect x="160" y="40" width="120" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="176" y="62" font-size="12">Cilium mcast</text>
+      <rect x="334" y="40" width="90" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="352" y="62" font-size="12">Pod B</text>
+      <line x1="106" y1="58" x2="160" y2="58" stroke="#0b6b2a" stroke-width="2"/>
+      <line x1="280" y1="58" x2="334" y2="58" stroke="#0b6b2a" stroke-width="2"/>
+      <text x="440" y="62" font-size="11">Bridge and reflector stay off this path.</text>
+
+      <text x="16" y="108" font-size="12" font-weight="600">Pod send, a VM or LAN member wants the group</text>
+      <rect x="16" y="120" width="80" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="34" y="142" font-size="12">Pod</text>
+      <rect x="130" y="120" width="110" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="142" y="142" font-size="12">Cilium</text>
+      <rect x="274" y="120" width="90" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="286" y="142" font-size="12">Bridge</text>
+      <rect x="398" y="120" width="110" height="36" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="416" y="142" font-size="12">Reflector</text>
+      <rect x="542" y="120" width="120" height="36" fill="#fff" stroke="#1d4e89"/>
+      <text x="556" y="142" font-size="12">VM / LAN gw</text>
+      <rect x="696" y="120" width="110" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="712" y="142" font-size="12">local 239</text>
+      <line x1="96" y1="138" x2="130" y2="138" stroke="#0b6b2a" stroke-width="2"/>
+      <line x1="240" y1="138" x2="274" y2="138" stroke="#0b6b2a" stroke-width="2"/>
+      <line x1="364" y1="138" x2="398" y2="138" stroke="#1d4e89" stroke-width="2"/>
+      <line x1="508" y1="138" x2="542" y2="138" stroke="#1d4e89" stroke-width="2"/>
+      <line x1="662" y1="138" x2="696" y2="138" stroke="#0b6b2a" stroke-width="2"/>
+
+      <text x="16" y="188" font-size="12" font-weight="600">VM or LAN send, a pod wants the group</text>
+      <rect x="16" y="200" width="120" height="36" fill="#fff" stroke="#1d4e89"/>
+      <text x="28" y="222" font-size="12">VM / LAN gw</text>
+      <rect x="170" y="200" width="110" height="36" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="188" y="222" font-size="12">Reflector</text>
+      <rect x="314" y="200" width="90" height="36" fill="#fff" stroke="#1d4e89"/>
+      <text x="326" y="222" font-size="12">Bridge</text>
+      <rect x="438" y="200" width="110" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="450" y="222" font-size="12">Cilium</text>
+      <rect x="582" y="200" width="80" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="604" y="222" font-size="12">Pod</text>
+      <line x1="136" y1="218" x2="170" y2="218" stroke="#1d4e89" stroke-width="2"/>
+      <line x1="280" y1="218" x2="314" y2="218" stroke="#1d4e89" stroke-width="2"/>
+      <line x1="404" y1="218" x2="438" y2="218" stroke="#0b6b2a" stroke-width="2"/>
+      <line x1="548" y1="218" x2="582" y2="218" stroke="#0b6b2a" stroke-width="2"/>
+
+      <text x="16" y="268" font-size="12" font-weight="600">VM to LAN, no pod member</text>
+      <rect x="16" y="280" width="120" height="36" fill="#fff" stroke="#1d4e89"/>
+      <text x="28" y="302" font-size="12">VM gateway</text>
+      <rect x="170" y="280" width="110" height="36" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
+      <text x="188" y="302" font-size="12">Reflector</text>
+      <rect x="314" y="280" width="120" height="36" fill="#fff" stroke="#1d4e89"/>
+      <text x="326" y="302" font-size="12">LAN gateway</text>
+      <rect x="468" y="280" width="130" height="36" fill="#fff" stroke="#0b6b2a"/>
+      <text x="484" y="302" font-size="12">Appliance</text>
+      <line x1="136" y1="298" x2="170" y2="298" stroke="#1d4e89" stroke-width="2"/>
+      <line x1="280" y1="298" x2="314" y2="298" stroke="#1d4e89" stroke-width="2"/>
+      <line x1="434" y1="298" x2="468" y2="298" stroke="#0b6b2a" stroke-width="2"/>
+      <text x="616" y="302" font-size="11">The bridge stays out.</text>
+
+      <text x="16" y="350" font-size="12">One active bridge. One LAN gateway per VLAN. Cluster-originated packets are not injected back into Cilium.</text>
+      <text x="16" y="370" font-size="12">Packets the bridge injects from the reflector are not captured and sent back to the reflector.</text>
+      <text x="16" y="398" font-size="12">The reflector path still applies the 1350-byte unicast cap.</text>
+    </svg>
+  </section>
+
+  <section aria-label="Sheet 3, Sidecar mode cluster">
+    <h2>Sheet 3 — Sidecar mode (fallback), single reflector</h2>
+    <svg viewBox="0 0 1100 620" role="img" aria-label="Sidecar mode: AKS sidecars, an Azure VM, and an off-site LAN meet at one Azure reflector">
       <rect x="16" y="16" width="700" height="500" fill="none" stroke="#111" stroke-width="1.5"/>
-      <text x="28" y="36" font-size="14" font-weight="600">Azure VNet — cluster A</text>
-      <text x="28" y="54" font-size="11">No L2. No 239 on any NIC. nftables drops 239.0.0.0/8 on the way out.</text>
+      <text x="28" y="36" font-size="14" font-weight="600">Azure VNet — cluster A, sidecar mode</text>
+      <text x="28" y="54" font-size="11">No L2. No 239 on any NIC. nftables drops non-link-local multicast on the way out.</text>
 
       <rect x="36" y="72" width="320" height="170" fill="#f7f7f7" stroke="#111"/>
-      <text x="48" y="92" font-size="12" font-weight="600">AKS pod — mode cloud (sidecar)</text>
-      <text x="48" y="110" font-size="11">Cilium unicast only. No DaemonSet. 239 stays on pod lo.</text>
+      <text x="48" y="92" font-size="12" font-weight="600">AKS pod — sidecar</text>
+      <text x="48" y="110" font-size="11">CNI unicast only. No DaemonSet. 239 stays on gp0 (or lo).</text>
       <rect x="52" y="128" width="90" height="40" fill="#fff" stroke="#0b6b2a"/>
-      <text x="68" y="152" font-size="12">App on lo</text>
+      <text x="64" y="152" font-size="12">App on gp0</text>
       <rect x="200" y="128" width="136" height="40" fill="#fff" stroke="#1d4e89"/>
-      <text x="212" y="146" font-size="12">Cloud sidecar</text>
-      <text x="214" y="160" font-size="10">unicast over Cilium</text>
+      <text x="212" y="146" font-size="12">tun sidecar</text>
+      <text x="214" y="160" font-size="10">unicast over CNI</text>
       <line x1="142" y1="148" x2="200" y2="148" stroke="#0b6b2a" stroke-width="2"/>
-      <text x="150" y="142" font-size="10" fill="#0b6b2a">239 lo</text>
-      <text x="48" y="196" font-size="10">initContainer routes 239.0.0.0/8 to pod lo.</text>
-      <text x="48" y="212" font-size="10">Unmodified app binary; same model as VMs.</text>
+      <text x="150" y="142" font-size="10" fill="#0b6b2a">239 gp0</text>
+      <text x="48" y="196" font-size="10">Every multicast pod runs the same gateway model as VMs.</text>
+      <text x="48" y="212" font-size="10">Pod-to-pod traffic leaves the cluster and returns.</text>
 
       <rect x="376" y="72" width="310" height="170" fill="#f7f7f7" stroke="#111"/>
-      <text x="388" y="92" font-size="12" font-weight="600">Azure VM (Linux/Win) — mode cloud</text>
-      <text x="388" y="110" font-size="11">239 stays on lo (Linux) or KM-TEST (Windows).</text>
+      <text x="388" y="92" font-size="12" font-weight="600">Azure VM (Linux/Win) — mode tun</text>
+      <text x="388" y="110" font-size="11">239 stays on gp0. lo or KM-TEST is the fallback.</text>
       <rect x="392" y="128" width="90" height="40" fill="#fff" stroke="#0b6b2a"/>
-      <text x="414" y="152" font-size="12">App on lo</text>
+      <text x="404" y="152" font-size="12">App on gp0</text>
       <rect x="530" y="128" width="130" height="40" fill="#fff" stroke="#1d4e89"/>
-      <text x="544" y="146" font-size="12">Cloud gateway</text>
+      <text x="544" y="146" font-size="12">tun gateway</text>
       <text x="552" y="160" font-size="10">NIC is unicast</text>
       <line x1="482" y1="148" x2="530" y2="148" stroke="#0b6b2a" stroke-width="2"/>
-      <text x="486" y="142" font-size="10" fill="#0b6b2a">239 lo</text>
+      <text x="486" y="142" font-size="10" fill="#0b6b2a">239 gp0</text>
 
       <rect x="220" y="280" width="250" height="64" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
-      <text x="248" y="304" font-size="13" font-weight="600">Reflector VM, active</text>
-      <text x="236" y="324" font-size="11">Unicast. One cluster id. Same region.</text>
+      <text x="248" y="304" font-size="13" font-weight="600">Reflector, active</text>
+      <text x="236" y="324" font-size="11">Pod or VM. One cluster id. Unicast.</text>
       <rect x="490" y="290" width="160" height="48" fill="#fff" stroke="#111" stroke-dasharray="4 3"/>
-      <text x="512" y="310" font-size="12">Standby VM</text>
+      <text x="504" y="310" font-size="12">Standby reflector</text>
       <text x="504" y="326" font-size="10">Idle until 3 missed heartbeats</text>
 
       <line x1="265" y1="168" x2="300" y2="280" stroke="#1d4e89" stroke-width="1.5"/>
@@ -95,9 +238,9 @@
 
       <rect x="740" y="16" width="340" height="500" fill="none" stroke="#111" stroke-width="1.5"/>
       <text x="756" y="40" font-size="14" font-weight="600">Cluster B</text>
-      <text x="756" y="60" font-size="11">Second AKS cluster. Own reflector VM.</text>
+      <text x="756" y="60" font-size="11">Second AKS cluster. Own reflector.</text>
       <rect x="760" y="88" width="300" height="80" fill="#f7f7f7" stroke="#111"/>
-      <text x="776" y="116" font-size="12">Same 239 number is allowed on lo.</text>
+      <text x="776" y="116" font-size="12">Same 239 number is allowed locally.</text>
       <text x="776" y="136" font-size="11">It does not join cluster A.</text>
       <rect x="800" y="200" width="220" height="56" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
       <text x="828" y="232" font-size="12" font-weight="600">Reflector B</text>
@@ -105,68 +248,68 @@
       <line x1="726" y1="304" x2="726" y2="320" stroke="#111" stroke-width="1.5"/>
       <text x="668" y="304" font-size="11">no packet</text>
       <text x="756" y="300" font-size="11">Gateways reject any other reflector address.</text>
-
     </svg>
-    <p class="note">Green is 239 on loopback or on the off-site LAN. Blue is unicast UDP. The VNet, the VPN, and ExpressRoute are blue.</p>
+    <p class="note">Green is 239 on gp0, loopback, or the off-site LAN. Blue is unicast VXLAN on UDP 7000 and GPC2 on UDP 7001. Sidecar mode is the fallback and the managed-AKS path. tun, cloud, and LAN gateways share one data format.</p>
   </section>
 
-  <section aria-label="Sheet 2, pod send">
-    <h2>Sheet 2 — AKS pod send</h2>
-    <svg viewBox="0 0 1100 240" role="img" aria-label="Pod send stays unicast on Azure and becomes 239 only on loopback or the off-site LAN">
+  <section aria-label="Sheet 4, Sidecar mode pod send">
+    <h2>Sheet 4 — Sidecar mode pod send</h2>
+    <svg viewBox="0 0 1100 240" role="img" aria-label="Sidecar-mode pod send stays unicast on Azure and becomes 239 only on gp0, loopback, or the off-site LAN">
       <rect x="16" y="80" width="90" height="44" fill="#fff" stroke="#0b6b2a"/>
       <text x="30" y="106" font-size="12">Pod app</text>
       <rect x="160" y="80" width="130" height="44" fill="#fff" stroke="#1d4e89"/>
-      <text x="176" y="106" font-size="12">Cloud sidecar</text>
+      <text x="176" y="106" font-size="12">tun sidecar</text>
       <rect x="350" y="80" width="160" height="44" fill="#fff" stroke="#1d4e89" stroke-width="1.5"/>
-      <text x="372" y="106" font-size="12">Reflector VM</text>
+      <text x="372" y="106" font-size="12">Reflector</text>
       <rect x="570" y="24" width="150" height="44" fill="#fff" stroke="#1d4e89"/>
       <text x="590" y="50" font-size="12">Azure VM gateway</text>
       <rect x="570" y="140" width="150" height="44" fill="#fff" stroke="#0b6b2a"/>
       <text x="592" y="166" font-size="12">Off-site gateway</text>
       <rect x="780" y="24" width="120" height="44" fill="#fff" stroke="#0b6b2a"/>
-      <text x="804" y="50" font-size="12">App on lo</text>
+      <text x="800" y="50" font-size="12">App on gp0</text>
       <rect x="780" y="140" width="130" height="44" fill="#fff" stroke="#111"/>
       <text x="800" y="166" font-size="12">Appliance</text>
 
       <line x1="106" y1="102" x2="160" y2="102" stroke="#0b6b2a" stroke-width="2"/>
-      <text x="110" y="94" font-size="10" fill="#0b6b2a">239 pod lo</text>
+      <text x="110" y="94" font-size="10" fill="#0b6b2a">239 gp0</text>
       <line x1="290" y1="102" x2="350" y2="102" stroke="#1d4e89" stroke-width="2"/>
       <text x="292" y="94" font-size="10" fill="#1d4e89">one unicast</text>
       <line x1="510" y1="92" x2="570" y2="46" stroke="#1d4e89" stroke-width="2"/>
       <line x1="510" y1="112" x2="570" y2="162" stroke="#1d4e89" stroke-width="2"/>
       <text x="514" y="70" font-size="10" fill="#1d4e89">other gateways only</text>
       <line x1="720" y1="46" x2="780" y2="46" stroke="#0b6b2a" stroke-width="2"/>
-      <text x="728" y="38" font-size="10" fill="#0b6b2a">239 on lo</text>
+      <text x="728" y="38" font-size="10" fill="#0b6b2a">239 gp0</text>
       <line x1="720" y1="162" x2="780" y2="162" stroke="#0b6b2a" stroke-width="2"/>
       <text x="724" y="154" font-size="10" fill="#0b6b2a">239 on LAN</text>
-      <text x="16" y="214" font-size="12">The reflector does not send the packet back to the pod sidecar that sent it; every worker runs the same cloud mode.</text>
+      <text x="16" y="214" font-size="12">The reflector fans out to every other interested gateway, including other pod sidecars.</text>
     </svg>
   </section>
 
-  <section aria-label="Sheet 3, link table">
-    <h2>Sheet 3 — What Azure carries</h2>
+  <section aria-label="Sheet 5, link tables">
+    <h2>Sheet 5 — What each mode carries</h2>
     <table>
       <thead>
-        <tr><th>Link</th><th>On that link</th><th>Not on that link</th></tr>
+        <tr><th>Link</th><th>Cilium mode</th><th>Sidecar mode</th></tr>
       </thead>
       <tbody>
-        <tr><td>Pod app to cloud sidecar</td><td>239 on pod lo only (initContainer route).</td><td>239 on pod eth0. DaemonSet.</td></tr>
-        <tr><td>Pod sidecar to reflector VM</td><td>Unicast UDP over Cilium / VNet. Source is the pod IP.</td><td>239. Cilium multicast.</td></tr>
-        <tr><td>Reflector to other gateways</td><td>One unicast per other gateway that has members.</td><td>The sender. Cluster B.</td></tr>
-        <tr><td>Azure VM process (Linux/Win)</td><td>239 on lo (Linux) or KM-TEST loopback (Windows).</td><td>239 on the NIC. A dummy interface.</td></tr>
-        <tr><td>ExpressRoute or VPN Gateway</td><td>Unicast UDP to the off-site lan gateway.</td><td>239. GRE. VRRP.</td></tr>
-        <tr><td>Off-site LAN</td><td>239 between the appliance and the one lan gateway.</td><td>A second gateway. An agent on the appliance.</td></tr>
-        <tr><td>Heartbeat</td><td>Unicast each second to the active reflector.</td><td>Data in that message.</td></tr>
-        <tr><td>Standby reflector VM</td><td>Nothing until three missed 1-second heartbeats.</td><td>A virtual IP.</td></tr>
+        <tr><td>Pod application</td><td>Native 239 on the pod interface. No sidecar.</td><td>239 on pod gp0 (lo as fallback). Sidecar captures it.</td></tr>
+        <tr><td>In-cluster pod network</td><td>Cilium VXLAN multicast to local subscribers and remote nodes that have members.</td><td>CNI unicast only.</td></tr>
+        <tr><td>IGMP / gp-igmp</td><td>DaemonSet control traffic. Creates groups, repairs joins, programs remote node subscribers.</td><td>Not used in the cluster datapath.</td></tr>
+        <tr><td>Cluster to reflector</td><td>Only the active bridge unicasts VXLAN to the reflector.</td><td>Each pod sidecar unicasts one VXLAN copy.</td></tr>
+        <tr><td>Reflector fan-out</td><td>One unicast to the bridge, VM gateways, and the LAN gateway. Not to individual pods.</td><td>One unicast per other interested gateway, including pod sidecars.</td></tr>
+        <tr><td>Azure VM</td><td>Unchanged.</td><td>239 on gp0 (lo or KM-TEST as fallback). NIC is unicast.</td></tr>
+        <tr><td>ExpressRoute or VPN</td><td>Unchanged.</td><td>Unicast UDP to the off-site lan gateway.</td></tr>
+        <tr><td>Off-site LAN</td><td>Unchanged. Machines stay unmodified.</td><td>239 between the appliance and one lan gateway.</td></tr>
+        <tr><td>Payload cap</td><td>Same cap on the reflector path. A legal Cilium packet can be dropped at the bridge if it exceeds the cap.</td><td>Default 1350 bytes on the unicast path.</td></tr>
       </tbody>
     </table>
   </section>
 
   <section class="titleblock" aria-label="Title block">
-    <div><span class="k">Drawing</span>Azure group plane, sheets 1–3</div>
-    <div><span class="k">Source</span>docs/design.rst, requirements.rst, platforms.rst</div>
-    <div><span class="k">Reference</span>AKS and Azure VMs. Off-site LAN only where the appliance cannot speak unicast.</div>
-    <div><span class="k">Not the example</span>Proxmox. Transit Gateway. Cilium multicast. Paid overlay.</div>
+    <div><span class="k">Drawing</span>Azure group plane, Cilium mode and sidecar mode, sheets 1–5</div>
+    <div><span class="k">Source</span>SHALL.md, docs/design.rst, requirements.rst, platforms.rst</div>
+    <div><span class="k">Reference</span>AKS and Azure VMs. Off-site LAN only where the appliance cannot speak unicast. Cilium mode uses BYOCNI Cilium VXLAN.</div>
+    <div><span class="k">Not the example</span>Proxmox. Transit Gateway. Paid overlay.</div>
   </section>
 </main>
 </body>

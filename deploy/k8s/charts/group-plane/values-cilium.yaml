@@ -1,0 +1,21 @@
+# Preferred Cilium-mode install for a Cilium 1.20 VXLAN cluster.
+# Application pods speak native 239. The chart installs the gp-igmp
+# DaemonSet, the cluster bridge, and the in-cluster reflector.
+# Set reflector.enabled=false and gateway.reflectorActive when the
+# reflector runs on an Azure VM.
+
+image:
+  repository: ghcr.io/example/group-plane
+  tag: "1.0.0"
+
+clusterMode: cilium
+
+inject:
+  enabled: false
+
+cilium:
+  standby:
+    enabled: true
+
+reflector:
+  enabled: true

@@ -214,7 +214,8 @@ two and expect wire multicast.
 Cilium
 ======
 
-Cilium is the pod network. Use it for unicast pod traffic.
+Cilium is the pod network. It carries unicast pod traffic and, with
+its multicast feature enabled, in-cluster multicast.
 
 Cilium multicast is absent from the 1.15 docs and present from 1.16
 as a beta. The 1.20.5 page is still marked beta. The control command
@@ -235,9 +236,11 @@ Documented limits:
 - Does not attach the cluster to a Proxmox VLAN, an Azure VNet, or an
   off-site LAN.
 
-Do not depend on this feature. It can change or stay beta. Pod-to-pod
-unicast through Cilium is the supported path and is what this design
-uses.
+Cilium mode uses this feature, pinned to Cilium 1.20.x, VXLAN tunnel
+mode, ``multicast-enabled=true``, and no IPsec or WireGuard between
+Cilium pods. On AKS that means bring-your-own CNI. Sidecar mode does
+not depend on it. Managed Azure CNI powered by Cilium stays on
+sidecar mode.
 
 Off-site assets
 ===============

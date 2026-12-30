@@ -1,0 +1,23 @@
+# Cilium mode with the reflector on an Azure VM.
+# The chart still installs the gp-igmp DaemonSet and the cluster bridge.
+
+image:
+  repository: ghcr.io/example/group-plane
+  tag: "1.0.0"
+
+clusterMode: cilium
+
+inject:
+  enabled: false
+
+gateway:
+  clusterId: 1001
+  reflectorActive: "10.10.0.10:7000:7001"
+  reflectorStandby: ""
+
+cilium:
+  standby:
+    enabled: true
+
+reflector:
+  enabled: false

@@ -764,9 +764,8 @@ static void handle_igw_data(struct gateway_ctx *ctx)
 	unsigned int budget;
 
 	for (budget = 0; budget < GW_MAX_DRAIN; budget++) {
-		struct gp_data_hdr hdr;
+		struct gp_vxlan_pkt vx;
 		struct gp_group_key key;
-		const uint8_t *payload = NULL;
 		struct gw_group_state *g;
 
 		slen = sizeof(src);
@@ -790,62 +789,63 @@ static void handle_igw_data(struct gateway_ctx *ctx)
 			continue;
 		}
 
-		if (gp_decode_data(ctx->rx_buf, (size_t)n, &hdr, &payload) < 0 ||
-		    hdr.is_l3)
+		if (gp_vxlan_decode(ctx->rx_buf, (size_t)n, &vx) < 0)
 			continue;
 
-		if (hdr.cluster_id != ctx->cfg->cluster_id) {
+		if (vx.vni != ctx->cfg->cluster_id) {
 			ctx->stats.bad_cluster_drops++;
 			continue;
 		}
-		if (hdr.sender_id == ctx->gateway_id) {
-			ctx->stats.loop_drops++;
-			continue;
-		}
-		if (hdr.payload_len > ctx->cfg->max_payload) {
+		if (vx.group_port == 0 ||
+		    (vx.ip_pkt[6] & 0x20U) != 0 ||
+		    !gp_l4_payload_ok(ctx->cfg->max_payload,
+				      vx.udp_payload_len)) {
 			ctx->stats.oversize_drops++;
 			continue;
 		}
 
-		key.ip = hdr.group_ip;
-		key.port = hdr.group_port;
+		key.ip = vx.group_ip;
+		key.port = vx.group_port;
 		g = find_group_by_key(ctx, key);
 		if (!g)
 			continue;
 
 		ctx->stats.igw_rx_pkts++;
-		gp_trace("igw rx -> local: sender=%u group=%08x:%u len=%u",
-			 hdr.sender_id, hdr.group_ip, hdr.group_port,
-			 hdr.payload_len);
+		gp_trace("igw rx -> local: group=%08x:%u len=%u",
+			 vx.group_ip, vx.group_port, vx.udp_payload_len);
 
 		if (ctx->cfg->role == GP_ROLE_NODE)
-			deliver_local_node(ctx, g, payload, hdr.payload_len,
-					   NULL);
+			deliver_local_node(ctx, g, vx.udp_payload,
+					   vx.udp_payload_len, NULL);
 		else
-			deliver_local_mcast(ctx, g, payload, hdr.payload_len);
+			deliver_local_mcast(ctx, g, vx.udp_payload,
+					    vx.udp_payload_len);
 	}
 }
 
 static void forward_to_reflector(struct gateway_ctx *ctx,
 				 struct gp_group_key key,
+				 const struct sockaddr_in *src,
 				 const uint8_t *payload, size_t len)
 {
-	struct gp_data_hdr hdr;
 	size_t frame_len;
+	uint32_t src_ip;
+	uint16_t src_port;
 
 	if (!ctx->ref_resolved[ctx->active_ref])
 		return;
 
-	memset(&hdr, 0, sizeof(hdr));
-	hdr.cluster_id = ctx->cfg->cluster_id;
-	hdr.sender_id = ctx->gateway_id;
-	hdr.group_ip = key.ip;
-	hdr.group_port = key.port;
-	hdr.payload_len = (uint16_t)len;
-	hdr.is_l3 = false;
+	src_ip = src ? ntohl(src->sin_addr.s_addr) :
+		 ntohl(ctx->mcast_iface_ip.s_addr);
+	src_ip = gp_visible_src_ipv4(src_ip,
+				     ctx->ref_data_addr[ctx->active_ref].sin_addr);
+	src_port = src ? ntohs(src->sin_port) : 1U;
+	if (src_port == 0)
+		src_port = 1U;
 
-	frame_len = gp_encode_data(ctx->frame_buf, sizeof(ctx->frame_buf),
-				   &hdr, payload);
+	frame_len = gp_vxlan_encode_udp(ctx->frame_buf, sizeof(ctx->frame_buf),
+					ctx->cfg->cluster_id, src_ip, src_port,
+					key.ip, key.port, payload, len);
 	if (frame_len == 0)
 		return;
 
@@ -891,7 +891,7 @@ static void handle_local_rx(struct gateway_ctx *ctx, struct gw_group_state *g)
 			continue;
 		}
 
-		if ((size_t)n > ctx->cfg->max_payload) {
+		if (!gp_l4_payload_ok(ctx->cfg->max_payload, (size_t)n)) {
 			ctx->stats.oversize_drops++;
 			gp_debug("drop oversize local payload=%zd max=%u",
 				 n, ctx->cfg->max_payload);
@@ -906,7 +906,7 @@ static void handle_local_rx(struct gateway_ctx *ctx, struct gw_group_state *g)
 			deliver_local_node(ctx, g, ctx->rx_buf, (size_t)n,
 					   &src);
 
-		forward_to_reflector(ctx, g->key, ctx->rx_buf, (size_t)n);
+		forward_to_reflector(ctx, g->key, &src, ctx->rx_buf, (size_t)n);
 	}
 }
 

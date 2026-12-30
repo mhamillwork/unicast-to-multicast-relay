@@ -1,0 +1,26 @@
+# Hand this file to an off-site Cilium-mode cluster.
+# Requires BYOCNI Cilium 1.20.x, VXLAN, multicast-enabled=true,
+# and no pod encryption. Application pods speak native 239 and do
+# not run a sidecar. The chart installs gp-igmp and the cluster
+# bridge. The reflector stays on the Azure VM.
+
+image:
+  repository: ghcr.io/example/group-plane
+  tag: "1.0.0"
+
+clusterMode: cilium
+
+gateway:
+  clusterId: 1001
+  reflectorActive: "REPLACE_WITH_AZURE_REFLECTOR:7000:7001"
+  reflectorStandby: ""
+
+cilium:
+  standby:
+    enabled: true
+
+inject:
+  enabled: false
+
+reflector:
+  enabled: false

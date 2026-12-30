@@ -219,6 +219,15 @@ int main(int argc, char **argv)
 		ret = gp_run_reflector(&cfg);
 	else if (cfg.role == GP_ROLE_TUN)
 		ret = gp_run_tun(&cfg);
+	else if (cfg.role == GP_ROLE_BRIDGE)
+#ifdef _WIN32
+	{
+		gp_err("role=bridge is Linux-only");
+		ret = -1;
+	}
+#else
+		ret = gp_run_bridge(&cfg);
+#endif
 	else
 		ret = gp_run_gateway(&cfg);
 

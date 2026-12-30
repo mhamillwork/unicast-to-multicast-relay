@@ -1,0 +1,32 @@
+# Cilium-mode cluster bridge (Linux pod on the Cilium network)
+# One active bridge per cluster, plus an optional standby.
+# Joins Cilium groups when a VM or LAN member wants them, and speaks
+# unicast VXLAN to the reflector. Application pods do not run this.
+
+role = bridge
+cluster_id = 1001
+gateway_id = auto
+
+bind_addr = 0.0.0.0
+data_port = 7000
+ctrl_port = 7001
+membership_port = 7003
+health_port = 7004
+
+reflector_active = 10.10.0.10:7000:7001
+reflector_standby = 10.10.0.11:7000:7001
+
+# Pod interface on the Cilium network
+mcast_iface = eth0
+
+max_payload = 1350
+hb_interval_ms = 1000
+hb_miss_limit = 3
+log_level = info
+
+# Optional static cluster groups advertised to the reflector
+# group = feed-a 5000 239.1.1.10
+
+# Standby only:
+# bridge_standby = true
+# bridge_peer = group-plane-bridge

@@ -1,0 +1,30 @@
+# Sidecar-mode fallback install for clusters that cannot run Cilium multicast.
+# Replace the image, cluster id, reflector address, and app namespaces.
+# After this chart is installed, new pods in the listed namespaces
+# receive a tun sidecar automatically. Recreate pods that were already
+# running. A pod that must stay untouched sets
+# group-plane.io/inject=false.
+
+image:
+  repository: ghcr.io/example/group-plane
+  tag: "1.0.0"
+
+clusterMode: sidecar
+
+targetNamespaces:
+  - apps
+
+gateway:
+  mode: tun
+  clusterId: 1001
+  reflectorActive: "10.10.0.10:7000:7001"
+  reflectorStandby: ""
+
+inject:
+  enabled: true
+  all: true
+  namespaces:
+    - apps
+
+reflector:
+  enabled: false

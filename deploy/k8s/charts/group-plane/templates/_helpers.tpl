@@ -24,15 +24,46 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{- define "group-plane.reflectorActiveEndpoint" -}}
-{{- if and .Values.reflector.enabled (not .Values.gateway.reflectorActive) }}
+{{- if .Values.reflector.enabled }}
 {{- printf "%s-reflector.%s.svc.cluster.local:%v:%v" (include "group-plane.fullname" .) .Release.Namespace .Values.reflector.dataPort .Values.reflector.ctrlPort }}
 {{- else }}
 {{- .Values.gateway.reflectorActive }}
 {{- end }}
 {{- end }}
 
+{{- define "group-plane.gatewayNamespaces" -}}
+{{- $nss := .Values.targetNamespaces | default list -}}
+{{- if and (ne .Values.clusterMode "cilium") .Values.inject.enabled -}}
+{{- $nss = concat $nss (.Values.inject.namespaces | default list) | uniq -}}
+{{- end -}}
+{{- if not $nss -}}
+{{- $nss = list .Release.Namespace -}}
+{{- end -}}
+{{- toJson $nss -}}
+{{- end -}}
+
+{{/*
+Webhook scope is the app namespaces only. Never default to the chart
+release namespace: the injector cannot admit its own pod if that
+namespace is watched before gp-inject is Ready.
+*/}}
+{{- define "group-plane.injectNamespaces" -}}
+{{- $nss := .Values.inject.namespaces | default list -}}
+{{- if not $nss -}}
+{{- $nss = .Values.targetNamespaces | default list -}}
+{{- end -}}
+{{- $explicit := .Values.inject.namespaces | default list -}}
+{{- $filtered := list -}}
+{{- range $nss -}}
+{{- if or (ne . $.Release.Namespace) (has . $explicit) -}}
+{{- $filtered = append $filtered . -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $filtered -}}
+{{- end -}}
+
 {{- define "group-plane.reflectorStandbyEndpoint" -}}
-{{- if and .Values.reflector.enabled .Values.reflector.standby.enabled (not .Values.gateway.reflectorStandby) }}
+{{- if and .Values.reflector.enabled .Values.reflector.standby.enabled }}
 {{- printf "%s-reflector-standby.%s.svc.cluster.local:%v:%v" (include "group-plane.fullname" .) .Release.Namespace .Values.reflector.dataPort .Values.reflector.ctrlPort }}
 {{- else }}
 {{- .Values.gateway.reflectorStandby }}

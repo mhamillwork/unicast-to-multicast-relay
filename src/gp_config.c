@@ -206,7 +206,10 @@ void gp_config_init(struct gp_config *cfg)
 	cfg->data_port = GP_DEFAULT_DATA_PORT;
 	cfg->ctrl_port = GP_DEFAULT_CTRL_PORT;
 	cfg->member_ctrl_port = GP_DEFAULT_MEM_PORT;
+	cfg->membership_port = GP_DEFAULT_PUB_PORT;
+	cfg->health_port = GP_DEFAULT_HEALTH_PORT;
 	cfg->lan_ttl = 1;
+	strcpy(cfg->mcast_iface, "eth0");
 	strcpy(cfg->tun_iface, "gp0");
 	cfg->igmp_query_ms = GP_DEFAULT_IGMP_QUERY_MS;
 	cfg->max_payload = GP_DEFAULT_MAX_PAYLOAD;
@@ -228,6 +231,8 @@ const char *gp_role_name(enum gp_role role)
 		return "lan";
 	case GP_ROLE_TUN:
 		return "tun";
+	case GP_ROLE_BRIDGE:
+		return "bridge";
 	default:
 		return "none";
 	}
@@ -253,6 +258,10 @@ static int parse_role(const char *val, enum gp_role *out)
 	}
 	if (strcmp(val, "tun") == 0) {
 		*out = GP_ROLE_TUN;
+		return 0;
+	}
+	if (strcmp(val, "bridge") == 0) {
+		*out = GP_ROLE_BRIDGE;
 		return 0;
 	}
 	return -1;
@@ -350,6 +359,24 @@ int gp_config_load(const char *path, struct gp_config *cfg)
 			if (strlen(val) >= sizeof(cfg->lan_iface))
 				goto err_val;
 			strcpy(cfg->lan_iface, val);
+		} else if (strcmp(key, "mcast_iface") == 0) {
+			if (val[0] == '\0' ||
+			    strlen(val) >= sizeof(cfg->mcast_iface))
+				goto err_val;
+			strcpy(cfg->mcast_iface, val);
+		} else if (strcmp(key, "membership_port") == 0) {
+			if (parse_port(val, false, &cfg->membership_port) < 0)
+				goto err_val;
+		} else if (strcmp(key, "health_port") == 0) {
+			if (parse_port(val, false, &cfg->health_port) < 0)
+				goto err_val;
+		} else if (strcmp(key, "bridge_standby") == 0) {
+			if (parse_bool(val, &cfg->bridge_standby) < 0)
+				goto err_val;
+		} else if (strcmp(key, "bridge_peer") == 0) {
+			if (!valid_hostname(val))
+				goto err_val;
+			strcpy(cfg->bridge_peer, val);
 		} else if (strcmp(key, "mcast_addr") == 0) {
 			if (inet_pton(AF_INET, val, &cfg->mcast_addr) != 1)
 				goto err_val;
@@ -387,7 +414,8 @@ int gp_config_load(const char *path, struct gp_config *cfg)
 		} else if (strcmp(key, "max_payload") == 0) {
 			uint32_t mp;
 
-			if (parse_u32(val, &mp) < 0 || mp == 0 ||
+			if (parse_u32(val, &mp) < 0 ||
+			    mp < GP_IPV4_UDP_HDR_LEN ||
 			    mp > GP_HARD_MAX_PAYLOAD)
 				goto err_val;
 			cfg->max_payload = (uint16_t)mp;
@@ -458,13 +486,17 @@ int gp_config_validate(const struct gp_config *cfg)
 		return -EINVAL;
 
 	if (cfg->role == GP_ROLE_NONE) {
-		gp_err("config: 'role' is required (reflector|node|cloud|lan|tun)");
+		gp_err("config: 'role' is required (reflector|node|cloud|lan|tun|bridge)");
 		return -EINVAL;
 	}
 
 	if (cfg->role == GP_ROLE_REFLECTOR) {
 		if (!cfg->any_cluster && cfg->cluster_id == 0) {
 			gp_err("config: 'cluster_id' must be nonzero or 'any'");
+			return -EINVAL;
+		}
+		if (!cfg->any_cluster && cfg->cluster_id > GP_VNI_MAX) {
+			gp_err("config: 'cluster_id' must fit in a 24-bit VXLAN VNI");
 			return -EINVAL;
 		}
 		if (cfg->data_port == 0 || cfg->ctrl_port == 0) {
@@ -484,6 +516,10 @@ int gp_config_validate(const struct gp_config *cfg)
 		       gp_role_name(cfg->role));
 		return -EINVAL;
 	}
+	if (cfg->cluster_id > GP_VNI_MAX) {
+		gp_err("config: 'cluster_id' must fit in a 24-bit VXLAN VNI");
+		return -EINVAL;
+	}
 	if (!cfg->auto_gateway_id && cfg->gateway_id == 0) {
 		gp_err("config: 'gateway_id' must be nonzero or 'auto' for %s role",
 		       gp_role_name(cfg->role));
@@ -497,6 +533,15 @@ int gp_config_validate(const struct gp_config *cfg)
 		if (cfg->tun_iface[0] == '\0' ||
 		    strcmp(cfg->tun_iface, "lo") == 0) {
 			gp_err("config: 'tun_iface' must be a non-loopback name (e.g. gp0)");
+			return -EINVAL;
+		}
+	} else if (cfg->role == GP_ROLE_BRIDGE) {
+		if (cfg->mcast_iface[0] == '\0') {
+			gp_err("config: 'mcast_iface' is required for bridge role");
+			return -EINVAL;
+		}
+		if (cfg->bridge_standby && cfg->bridge_peer[0] == '\0') {
+			gp_err("config: standby bridge requires 'bridge_peer'");
 			return -EINVAL;
 		}
 	} else {

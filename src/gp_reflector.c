@@ -39,9 +39,12 @@ struct ref_gateway {
 	uint32_t		cluster_id;
 	uint32_t		gw_id;
 	struct sockaddr_in	data_dst;
+	struct sockaddr_in	ctrl_dst;
 	uint64_t		last_seen_ms;
 	struct gp_group_key	groups[GP_MAX_GROUPS];
 	uint16_t		group_count;
+	bool			is_bridge;
+	bool			is_bridge_standby;
 	struct ref_chunk_asm	*chunk_asm;	/* allocated only when chunk_total > 1 */
 };
 
@@ -352,8 +355,109 @@ static void deactivate_gw(struct reflector_ctx *ctx, uint16_t gw_idx)
 	free(gw->chunk_asm);
 	gw->chunk_asm = NULL;
 	gw->active = false;
+	gw->is_bridge = false;
+	gw->is_bridge_standby = false;
 	if (ctx->active_gws > 0)
 		ctx->active_gws--;
+}
+
+static bool group_in_list(const struct gp_group_key *groups, uint16_t count,
+			  struct gp_group_key key)
+{
+	uint16_t i;
+
+	for (i = 0; i < count; i++) {
+		if (gp_group_key_eq(&groups[i], &key))
+			return true;
+	}
+	return false;
+}
+
+static uint16_t collect_outside_interest(const struct reflector_ctx *ctx,
+					 uint32_t cluster_id,
+					 uint32_t exclude_gw_id,
+					 struct gp_group_key *out,
+					 uint16_t max_out)
+{
+	uint16_t n = 0;
+	size_t i;
+
+	for (i = 0; i < GP_MAX_GATEWAYS && n < max_out; i++) {
+		const struct ref_gateway *gw = &ctx->gws[i];
+		uint16_t g;
+
+		if (!gw->active || gw->cluster_id != cluster_id)
+			continue;
+		if (gw->gw_id == exclude_gw_id || gw->is_bridge ||
+		    gw->is_bridge_standby)
+			continue;
+		for (g = 0; g < gw->group_count && n < max_out; g++) {
+			if (!group_in_list(out, n, gw->groups[g]))
+				out[n++] = gw->groups[g];
+		}
+	}
+	return n;
+}
+
+static void send_interest(struct reflector_ctx *ctx,
+			  const struct ref_gateway *bridge)
+{
+	struct gp_group_key groups[GP_MAX_GROUPS];
+	uint16_t total;
+	uint8_t chunk_total;
+	uint8_t c;
+	uint32_t seq;
+
+	total = collect_outside_interest(ctx, bridge->cluster_id, bridge->gw_id,
+					 groups, GP_MAX_GROUPS);
+	chunk_total = (total == 0) ? 1U :
+		(uint8_t)((total + GP_CTRL_CHUNK_GROUPS - 1U) /
+			  GP_CTRL_CHUNK_GROUPS);
+	seq = (uint32_t)gp_now_ms();
+
+	for (c = 0; c < chunk_total; c++) {
+		struct gp_ctrl_msg msg;
+		uint8_t buf[GP_CTRL_HDR_LEN +
+			    GP_CTRL_CHUNK_GROUPS * GP_CTRL_GROUP_ENTRY_LEN];
+		uint16_t off = (uint16_t)(c * GP_CTRL_CHUNK_GROUPS);
+		uint16_t rem = (total > off) ? (uint16_t)(total - off) : 0U;
+		uint16_t cnt = (rem > GP_CTRL_CHUNK_GROUPS) ?
+			(uint16_t)GP_CTRL_CHUNK_GROUPS : rem;
+		size_t len;
+
+		memset(&msg, 0, sizeof(msg));
+		msg.cluster_id = bridge->cluster_id;
+		msg.gw_id = bridge->gw_id;
+		msg.seq = seq;
+		msg.data_port = ctx->cfg->data_port;
+		msg.type = GP_CTRL_INTEREST;
+		msg.chunk_idx = c;
+		msg.chunk_total = chunk_total;
+		msg.group_count = cnt;
+		if (cnt > 0)
+			memcpy(msg.groups, &groups[off],
+			       cnt * sizeof(struct gp_group_key));
+
+		len = gp_encode_ctrl(buf, sizeof(buf), &msg);
+		if (len == 0)
+			continue;
+		if (sendto(ctx->ctrl_fd, buf, len, 0,
+			   (const struct sockaddr *)&bridge->ctrl_dst,
+			   sizeof(bridge->ctrl_dst)) < 0)
+			ctx->stats.drop_send_err++;
+	}
+}
+
+static void notify_bridges(struct reflector_ctx *ctx, uint32_t cluster_id)
+{
+	size_t i;
+
+	for (i = 0; i < GP_MAX_GATEWAYS; i++) {
+		if (ctx->gws[i].active &&
+		    (ctx->gws[i].is_bridge || ctx->gws[i].is_bridge_standby) &&
+		    ctx->gws[i].cluster_id == cluster_id)
+			send_interest(ctx, &ctx->gws[i]);
+	}
 }
 
 static int find_or_alloc_gw(struct reflector_ctx *ctx,
@@ -552,12 +656,17 @@ static void handle_ctrl(struct reflector_ctx *ctx)
 		gw->data_dst.sin_family = AF_INET;
 		gw->data_dst.sin_addr = src.sin_addr;
 		gw->data_dst.sin_port = htons(msg.data_port);
+		gw->ctrl_dst = src;
+		gw->is_bridge = (msg.flags & GP_CTRL_FLAG_BRIDGE) != 0;
+		gw->is_bridge_standby =
+			(msg.flags & GP_CTRL_FLAG_BRIDGE_STANDBY) != 0;
 		gw->last_seen_ms = gp_now_ms();
 
 		if (msg.chunk_total <= 1U) {
 			apply_gw_groups(ctx, (uint16_t)gw_idx,
 					msg.groups, msg.group_count);
 			send_hb_ack(ctx, &msg, &src);
+			notify_bridges(ctx, msg.cluster_id);
 		} else {
 			/* Multi-chunk GPC2 heartbeat reassembly (FM-09) */
 			struct ref_chunk_asm *ca;
@@ -612,43 +721,109 @@ static void handle_ctrl(struct reflector_ctx *ctx)
 				apply_gw_groups(ctx, (uint16_t)gw_idx,
 						assembled, total_groups);
 				send_hb_ack(ctx, &msg, &src);
+				notify_bridges(ctx, msg.cluster_id);
 			}
 		}
 	}
 }
 
+static bool gw_matches_src(const struct ref_gateway *gw,
+			   const struct sockaddr_in *src)
+{
+	return gw->active &&
+	       gw->data_dst.sin_addr.s_addr == src->sin_addr.s_addr &&
+	       gw->data_dst.sin_port == src->sin_port;
+}
+
+static bool gw_already_queued(struct reflector_ctx *ctx, unsigned int tx_cnt,
+			      const struct sockaddr_in *dst)
+{
+	unsigned int i;
+
+	for (i = 0; i < tx_cnt; i++) {
+		const struct sockaddr_in *queued =
+			ctx->tx_msgs[i].msg_hdr.msg_name;
+
+		if (queued &&
+		    queued->sin_addr.s_addr == dst->sin_addr.s_addr &&
+		    queued->sin_port == dst->sin_port)
+			return true;
+	}
+	return false;
+}
+
+static void fanout_slot(struct reflector_ctx *ctx, uint8_t *pkt, size_t pkt_len,
+			struct sub_group_slot *sub,
+			const struct sockaddr_in *src, unsigned int *tx_cnt)
+{
+	uint32_t i;
+	uint32_t start;
+
+	if (!sub || sub->count == 0)
+		return;
+
+	start = sub->rr_cursor % sub->count;
+	sub->rr_cursor = (start + 1U) % sub->count;
+	for (i = 0; i < sub->count; i++) {
+		uint32_t pos = (start + i) % sub->count;
+		struct ref_gateway *gw = &ctx->gws[sub->gw_idxs[pos]];
+
+		if (!gw->active)
+			continue;
+		if (gw_matches_src(gw, src))
+			continue;
+		if (gw_already_queued(ctx, *tx_cnt, &gw->data_dst))
+			continue;
+
+		ctx->tx_iov[*tx_cnt].iov_base = pkt;
+		ctx->tx_iov[*tx_cnt].iov_len = pkt_len;
+		memset(&ctx->tx_msgs[*tx_cnt], 0, sizeof(ctx->tx_msgs[*tx_cnt]));
+		ctx->tx_msgs[*tx_cnt].msg_hdr.msg_name = &gw->data_dst;
+		ctx->tx_msgs[*tx_cnt].msg_hdr.msg_namelen = sizeof(gw->data_dst);
+		ctx->tx_msgs[*tx_cnt].msg_hdr.msg_iov = &ctx->tx_iov[*tx_cnt];
+		ctx->tx_msgs[*tx_cnt].msg_hdr.msg_iovlen = 1;
+		(*tx_cnt)++;
+	}
+}
+
 static void fanout_packet(struct reflector_ctx *ctx,
 			  uint8_t *pkt, size_t pkt_len,
-			  const struct gp_data_hdr *hdr)
+			  const struct gp_vxlan_pkt *vx,
+			  const struct sockaddr_in *src)
 {
 	struct gp_group_key key = {
-		.ip = hdr->group_ip,
-		.port = hdr->group_port,
+		.ip = vx->group_ip,
+		.port = vx->group_port,
 	};
-	struct sub_group_slot *sub = sub_find(ctx, hdr->cluster_id, key);
+	struct gp_group_key any = {
+		.ip = vx->group_ip,
+		.port = 0,
+	};
 	unsigned int tx_cnt = 0;
-	uint32_t i;
 
-	if (!sub || sub->count == 0) {
-		gp_trace("fanout: cluster=%u sender=%u group=%08x:%u len=%u targets=0",
-			 hdr->cluster_id, hdr->sender_id, hdr->group_ip,
-			 hdr->group_port, hdr->payload_len);
-		return;
-	}
+	if (key.port == 0) {
+		size_t i;
 
-	{
-		uint32_t start = sub->rr_cursor % sub->count;
+		/* Later fragments have no UDP port: deliver to every
+		 * subscriber of this group IP.
+		 */
+		for (i = 0; i < GP_MAX_GATEWAYS; i++) {
+			struct ref_gateway *gw = &ctx->gws[i];
+			uint16_t g;
+			bool want = false;
 
-		sub->rr_cursor = (start + 1U) % sub->count;
-		for (i = 0; i < sub->count; i++) {
-			uint32_t pos = (start + i) % sub->count;
-			struct ref_gateway *gw = &ctx->gws[sub->gw_idxs[pos]];
-
-			if (!gw->active)
+			if (!gw->active || gw->cluster_id != vx->vni)
 				continue;
-			if (gw->gw_id == hdr->sender_id)
+			if (gw_matches_src(gw, src))
 				continue;
-
+			for (g = 0; g < gw->group_count; g++) {
+				if (gw->groups[g].ip == vx->group_ip) {
+					want = true;
+					break;
+				}
+			}
+			if (!want || gw_already_queued(ctx, tx_cnt, &gw->data_dst))
+				continue;
 			ctx->tx_iov[tx_cnt].iov_base = pkt;
 			ctx->tx_iov[tx_cnt].iov_len = pkt_len;
 			memset(&ctx->tx_msgs[tx_cnt], 0,
@@ -661,18 +836,21 @@ static void fanout_packet(struct reflector_ctx *ctx,
 			ctx->tx_msgs[tx_cnt].msg_hdr.msg_iovlen = 1;
 			tx_cnt++;
 		}
+	} else {
+		fanout_slot(ctx, pkt, pkt_len, sub_find(ctx, vx->vni, key), src,
+			    &tx_cnt);
+		fanout_slot(ctx, pkt, pkt_len, sub_find(ctx, vx->vni, any), src,
+			    &tx_cnt);
 	}
 
 	if (tx_cnt == 0) {
-		gp_trace("fanout: cluster=%u sender=%u group=%08x:%u len=%u targets=0",
-			 hdr->cluster_id, hdr->sender_id, hdr->group_ip,
-			 hdr->group_port, hdr->payload_len);
+		gp_trace("fanout: cluster=%u group=%08x:%u len=%u targets=0",
+			 vx->vni, vx->group_ip, vx->group_port, vx->ip_len);
 		return;
 	}
 
-	gp_trace("fanout: cluster=%u sender=%u group=%08x:%u len=%u targets=%u",
-		 hdr->cluster_id, hdr->sender_id, hdr->group_ip,
-		 hdr->group_port, hdr->payload_len, tx_cnt);
+	gp_trace("fanout: cluster=%u group=%08x:%u len=%u targets=%u",
+		 vx->vni, vx->group_ip, vx->group_port, vx->ip_len, tx_cnt);
 
 	{
 		unsigned int sent_total = 0;
@@ -727,26 +905,26 @@ static void handle_data(struct reflector_ctx *ctx)
 			break;
 
 		for (i = 0; i < n; i++) {
-			struct gp_data_hdr hdr;
+			struct gp_vxlan_pkt vx;
 			size_t len = ctx->rx_msgs[i].msg_len;
 
-			if (gp_decode_data(ctx->rx_bufs[i], len,
-					   &hdr, NULL) < 0) {
+			if (gp_vxlan_decode(ctx->rx_bufs[i], len, &vx) < 0) {
 				ctx->stats.drop_bad_frame++;
 				continue;
 			}
 			if (!ctx->cfg->any_cluster &&
-			    hdr.cluster_id != ctx->cfg->cluster_id) {
+			    vx.vni != ctx->cfg->cluster_id) {
 				ctx->stats.drop_bad_cluster++;
 				continue;
 			}
-			if (hdr.payload_len > ctx->cfg->max_payload) {
+			if (vx.ip_len > ctx->cfg->max_payload) {
 				ctx->stats.drop_oversize++;
 				continue;
 			}
 
 			ctx->stats.rx_data_pkts++;
-			fanout_packet(ctx, ctx->rx_bufs[i], len, &hdr);
+			fanout_packet(ctx, ctx->rx_bufs[i], len, &vx,
+				      &ctx->rx_addrs[i]);
 		}
 	}
 }

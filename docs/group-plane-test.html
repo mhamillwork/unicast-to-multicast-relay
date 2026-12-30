@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Group plane — test drawing</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #e6e6e6;
+    color: #111;
+    font: 13px/1.35 "IBM Plex Sans", "Segoe UI", sans-serif;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; }
+  .lead { margin: 0 0 18px; max-width: 86ch; }
+  section {
+    background: #fff;
+    border: 1px solid #222;
+    margin: 0 0 18px;
+    padding: 12px 12px 8px;
+  }
+  h2 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  svg { width: 100%; height: auto; display: block; }
+  .note { font-size: 12px; margin: 8px 0 0; max-width: 96ch; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; margin-top: 8px; }
+  th, td { border: 1px solid #222; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #f3f3f3; font-weight: 600; }
+  .titleblock { display: grid; grid-template-columns: 1.4fr 1fr; gap: 0; border: 1px solid #222; }
+  .titleblock div { border-right: 1px solid #222; border-bottom: 1px solid #222; padding: 6px 8px; }
+  .titleblock div:nth-child(2n) { border-right: 0; }
+  .k { display: block; font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: #333; }
+  .key { display: flex; flex-wrap: wrap; gap: 14px; margin: 0 0 8px; font-size: 12px; }
+  .swatch { display: inline-block; width: 18px; height: 8px; margin-right: 6px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Group plane test drawing</h1>
+  <p class="lead">Daily <code>make test</code> is the developer gate: unit codecs, a decoder fuzzer, isolated cloud gateways, a tun/cloud/lan/bridge matrix with an underlay capture, and memory/CPU checks. Cluster, QEMU, Windows, and Azure runs are separate targets. Data frames on the underlay are unicast VXLAN. Membership stays GPC2. The VXLAN VNI is <code>cluster_id</code>. The runbook is <a href="../tests/README.md">tests/README.md</a>.</p>
+
+  <section aria-label="Sheet 0, index and color key">
+    <h2>Sheet 0 — Index and color key</h2>
+    <div class="key">
+      <span><i class="swatch" style="background:#0b6b2a"></i>239 UDP at the member</span>
+      <span><i class="swatch" style="background:#1d4e89"></i>unicast 7000 VXLAN / 7001 GPC2</span>
+      <span><i class="swatch" style="background:transparent; border-top:2px dashed #111; height:0;"></i>control: heartbeat, gp-igmp, INTEREST</span>
+      <span><i class="swatch" style="background:#a32020"></i>must not appear</span>
+    </div>
+    <svg viewBox="0 0 1100 220" role="img" aria-label="Daily gate and separate lab targets">
+      <text x="16" y="24" font-size="13" font-weight="600">Daily make test</text>
+      <rect x="16" y="36" width="160" height="52" fill="#f7f7f7" stroke="#111"/>
+      <text x="28" y="56" font-size="12" font-weight="600">U unit + fuzz</text>
+      <text x="28" y="74" font-size="11">VXLAN, GPC2, IGMP</text>
+      <rect x="196" y="36" width="160" height="52" fill="#f7f7f7" stroke="#111"/>
+      <text x="208" y="56" font-size="12" font-weight="600">L cloud pair</text>
+      <text x="208" y="74" font-size="11">isolation, failover</text>
+      <rect x="376" y="36" width="180" height="52" fill="#f7f7f7" stroke="#111"/>
+      <text x="388" y="56" font-size="12" font-weight="600">M role matrix</text>
+      <text x="388" y="74" font-size="11">tun cloud lan bridge</text>
+      <rect x="576" y="36" width="180" height="52" fill="#f7f7f7" stroke="#111"/>
+      <text x="588" y="56" font-size="12" font-weight="600">P resources</text>
+      <text x="588" y="74" font-size="11">RSS, scale, flood</text>
+      <line x1="176" y1="62" x2="196" y2="62" stroke="#111"/>
+      <line x1="356" y1="62" x2="376" y2="62" stroke="#111"/>
+      <line x1="556" y1="62" x2="576" y2="62" stroke="#111"/>
+
+      <text x="16" y="124" font-size="13" font-weight="600">Separate targets</text>
+      <rect x="16" y="136" width="180" height="52" fill="#f7f7f7" stroke="#111"/>
+      <text x="28" y="156" font-size="12" font-weight="600">C Cilium kind</text>
+      <text x="28" y="174" font-size="11">make test-cilium</text>
+      <rect x="216" y="136" width="180" height="52" fill="#f7f7f7" stroke="#111"/>
+      <text x="228" y="156" font-size="12" font-weight="600">S sidecar kind</text>
+      <text x="228" y="174" font-size="11">make test-sidecar</text>
+      <rect x="416" y="136" width="180" height="52" fill="#f7f7f7" stroke="#111"/>
+      <text x="428" y="156" font-size="12" font-weight="600">Q QEMU VMs</text>
+      <text x="428" y="174" font-size="11">make test-qemu</text>
+      <rect x="616" y="136" width="220" height="52" fill="#fff" stroke="#111" stroke-dasharray="4 3"/>
+      <text x="628" y="156" font-size="12" font-weight="600">W/A Windows and Azure</text>
+      <text x="628" y="174" font-size="11">fixture-gated acceptance</text>
+    </svg>
+    <table>
+      <thead>
+        <tr><th>Target</th><th>Lab</th><th>What must be true</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>make test-unit / test-fuzz</td><td>Host compile</td><td>VXLAN and GPC2 codecs round-trip; mutated frames do not crash</td></tr>
+        <tr><td>make test-local</td><td>Docker cloud namespaces</td><td>Payload crosses the reflector; wrong cluster is dropped; failover works</td></tr>
+        <tr><td>make test-matrix</td><td>Docker tun, cloud, lan, bridge</td><td>Every ordered pair delivers; underlay is VXLAN VNI 1001; no 239 leak</td></tr>
+        <tr><td>make test-perf</td><td>Docker cloud namespaces</td><td>Idle RSS, 64 groups, 16 gateways, flood keeps heartbeats</td></tr>
+        <tr><td>make test-cilium</td><td>kind + Cilium 1.20</td><td>Snooper, in-cluster 239, outside stand-in, bridge failover</td></tr>
+        <tr><td>make test-sidecar</td><td>kind + Helm inject</td><td>Default tun sidecar, cross-node payload, replacement replica</td></tr>
+        <tr><td>make test-qemu</td><td>Three Ubuntu VMs</td><td>systemd gp0, source IP preserved, zero underlay leaks, reboot</td></tr>
+        <tr><td>make test-windows / test-azure</td><td>Live VMs</td><td>Service or journal payload plus NIC capture with no 239</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section aria-label="Sheet M, role matrix">
+    <h2>Sheet M — Role matrix and underlay capture</h2>
+    <svg viewBox="0 0 1100 280" role="img" aria-label="Reflector with tun, cloud, lan, and bridge members">
+      <rect x="430" y="20" width="240" height="70" fill="#f7f7f7" stroke="#111"/>
+      <text x="450" y="48" font-size="13" font-weight="600">reflector</text>
+      <text x="450" y="68" font-size="11">UDP 7000 VXLAN, 7001 GPC2</text>
+      <rect x="40" y="140" width="180" height="70" fill="#eef6ee" stroke="#111"/>
+      <text x="56" y="168" font-size="12" font-weight="600">tun gp0</text>
+      <text x="56" y="188" font-size="11">default gateway</text>
+      <rect x="250" y="140" width="180" height="70" fill="#eef6ee" stroke="#111"/>
+      <text x="266" y="168" font-size="12" font-weight="600">cloud lo</text>
+      <text x="266" y="188" font-size="11">loopback fallback</text>
+      <rect x="460" y="140" width="180" height="70" fill="#eef6ee" stroke="#111"/>
+      <text x="476" y="168" font-size="12" font-weight="600">lan eth1</text>
+      <text x="476" y="188" font-size="11">appliance VLAN</text>
+      <rect x="670" y="140" width="180" height="70" fill="#eef6ee" stroke="#111"/>
+      <text x="686" y="168" font-size="12" font-weight="600">bridge lo</text>
+      <text x="686" y="188" font-size="11">Cilium stand-in</text>
+      <rect x="880" y="140" width="180" height="70" fill="#fff4f4" stroke="#a32020"/>
+      <text x="896" y="168" font-size="12" font-weight="600">underlay NIC</text>
+      <text x="896" y="188" font-size="11">239 must not appear</text>
+      <line x1="130" y1="140" x2="500" y2="90" stroke="#1d4e89"/>
+      <line x1="340" y1="140" x2="530" y2="90" stroke="#1d4e89"/>
+      <line x1="550" y1="140" x2="550" y2="90" stroke="#1d4e89"/>
+      <line x1="760" y1="140" x2="600" y2="90" stroke="#1d4e89"/>
+    </svg>
+    <table>
+      <tbody>
+        <tr><th>Brought up</th><td>Two Docker networks: underlay 172.29.90.0/24 and LAN 172.29.91.0/24. Reflector, two tun gateways, cloud, bridge, lan, and a LAN appliance.</td></tr>
+        <tr><th>What is tested</th><td>Every ordered pair among tun, cloud, lan, and bridge exchanges a tagged payload. An 8KiB datagram crosses from one tun to the other. A malformed UDP 7000 datagram increments drop_frame.</td></tr>
+        <tr><th>Capture</th><td>tcpdump on the reflector NIC. UDP 7000 must decode as VXLAN with VNI 1001 and an inner 239 destination. UDP 7001 must start with GPC2. Destination 239/228/232 on the underlay is a failure.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section aria-label="Sheet C, Cilium mode">
+    <h2>Sheet C — Cilium mode</h2>
+    <p class="note">make test-cilium creates a three-node kind cluster, installs Cilium 1.20 with VXLAN multicast, then walks snooper-only, in-cluster multicast, an outside cloud stand-in, a wrong-cluster stand-in, and bridge failover.</p>
+    <table>
+      <tbody>
+        <tr><th>C0–C1</th><td>kind with default CNI disabled; Cilium 1.20 tunnel VXLAN and extraConfig.multicast-enabled=true</td></tr>
+        <tr><th>C2</th><td>Helm values-cilium-snooper-only; igmp DaemonSet present</td></tr>
+        <tr><th>C3</th><td>Native pods on two workers exchange 239.1.1.10 and a second group stays isolated</td></tr>
+        <tr><th>C4</th><td>Outside stand-in hears the cluster group; rogue cluster 2002 hears nothing; standby bridge takes over</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section aria-label="Sheet S, sidecar mode">
+    <h2>Sheet S — Sidecar mode</h2>
+    <p class="note">make test-sidecar installs the chart with inject.enabled and gateway.mode=tun. Two anti-affine demo pods must receive the injector annotation, carry a group-plane sidecar, exchange payloads, and a replacement replica must be injected again.</p>
+  </section>
+
+  <section class="titleblock" aria-label="Title block">
+    <div><span class="k">Drawing</span>Group plane tests: daily gate, role matrix, Cilium mode, sidecar mode</div>
+    <div><span class="k">Source</span>SHALL.md and the harness under tests/</div>
+    <div><span class="k">Companion</span>docs/group-plane.html is the architecture drawing. This file is the lab drawing.</div>
+    <div><span class="k">Harness</span>make test, make test-cilium, make test-sidecar, make test-qemu</div>
+  </section>
+</main>
+</body>
+</html>

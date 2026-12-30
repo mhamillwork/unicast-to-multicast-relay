@@ -1,24 +1,74 @@
 # Default values for group-plane.
 #
-# Production default:
-#   reflector.enabled = false (reflectors run on external Linux VMs in the VNet)
-#   gateway.mode      = tun   (Layer-3 gp0 virtual NIC, zero static groups)
+# Preferred cluster deploy is Cilium mode:
+#   clusterMode = cilium
+#   gp-igmp DaemonSet + cluster bridge + in-cluster reflector
+#   application pods speak native 239 and do not run a sidecar
 #
-# Dev / kind / K8s-only clusters:
-#   Set reflector.enabled = true to deploy an in-cluster reflector behind a Service.
+# Sidecar mode is the fallback for clusters that cannot run
+# Cilium 1.20 VXLAN multicast. Use values-sidecar.yaml for that path.
+#
+# The reflector can run as an Azure VM. Set reflector.enabled=false and
+# point gateway.reflectorActive at that VM.
 
 image:
   repository: ghcr.io/example/group-plane
   tag: "1.0.0"
   pullPolicy: IfNotPresent
 
+# Cluster operating mode, selected at deploy time.
+#   cilium  — Cilium mode, default. Cilium carries in-cluster multicast.
+#             Requires BYOCNI, Cilium VXLAN, multicast-enabled=true,
+#             and no pod encryption.
+#   sidecar — Sidecar mode, fallback. Pod sidecars, VM gateways, and the
+#             LAN gateway all talk through one reflector.
+clusterMode: cilium
+
+cilium:
+  membershipPort: 7003
+  healthPort: 7004
+  httpPort: 9080
+  logLevel: info
+  staticGroups: []
+  bridgeGroups: []
+  startupGraceMs: 15000
+  queryIntervalMs: 125000
+  activeQuerier: true
+  hostNetwork: true
+  hostPID: true
+  dnsPolicy: ClusterFirstWithHostNet
+  # Set false for a Kubernetes-only cluster with no outside members.
+  # Only the gp-igmp snooper is installed then.
+  bridge:
+    enabled: true
+  standby:
+    enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations:
+    - operator: Exists
+  affinity: {}
+  securityContext:
+    runAsUser: 0
+    runAsNonRoot: false
+    privileged: true
+    allowPrivilegeEscalation: true
+    readOnlyRootFilesystem: false
+
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
 # Namespaces that will receive the shared gateway ConfigMap (group-plane-config).
-# Empty defaults to [ .Release.Namespace ]. List every namespace containing pods
-# that mount the group-plane sidecar (namespaces must already exist).
+# Empty defaults to [ .Release.Namespace ]. Used by sidecar-mode injection.
+# Namespaces must already exist. When inject.namespaces is set, those
+# namespaces are included too.
 targetNamespaces: []
 
 gateway:
@@ -32,8 +82,9 @@ gateway:
   dataPort: 7000
   ctrlPort: 7001
   # External reflector VM endpoints ("<ip_or_host>:<data_port>:<ctrl_port>").
-  # When reflector.enabled=true and reflectorActive is empty, this automatically
-  # resolves to the in-cluster reflector Service DNS name.
+  # When reflector.enabled=true, the chart uses the in-cluster reflector
+  # Service DNS name. When reflector.enabled=false, this must be the
+  # Azure VM reflector.
   reflectorActive: "10.10.0.10:7000:7001"
   reflectorStandby: ""
   maxPayload: 1350
@@ -54,10 +105,20 @@ gateway:
     # Optional static groups: list of "<name> <udp_port> <239_addr>"
     groups: []
 
-reflector:
-  # False by default: production reflectors run on dedicated Linux VMs outside K8s.
-  # Set true for kind/dev clusters or K8s-only deployments.
+# Sidecar-mode injector. Fallback Kubernetes deploy for clusters that
+# cannot run Cilium multicast. New pods in the listed namespaces receive
+# a group-plane sidecar automatically. Replacement replicas are injected
+# on CREATE. Set a pod label group-plane.io/inject=false to opt out.
+# Cilium mode ignores this block.
+inject:
   enabled: false
+  namespaces: []
+  all: true
+
+reflector:
+  # True by default so a Cilium-mode helm install brings up the in-cluster
+  # reflector. Set false when the reflector runs on an Azure VM.
+  enabled: true
   # Nonzero 32-bit cluster_id or "any" to isolate multiple clusters by ID
   clusterId: "1001"
   bindAddr: "0.0.0.0"

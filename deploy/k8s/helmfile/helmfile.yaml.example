@@ -1,4 +1,8 @@
-# Example helmfile.yaml integrating group-plane into an existing Helm-based K8s stack.
+# Example helmfile.yaml for sidecar mode.
+#
+# Preferred path: install the group-plane chart with sidecar injection.
+# Application charts stay unmodified. New pods in the listed namespaces
+# receive a sidecar automatically.
 #
 # Environments:
 #   helmfile -e prod apply   -> uses external Linux reflector VMs (reflector.enabled=false)
@@ -26,8 +30,6 @@ environments:
           imageTag: "1.0.0"
 ---
 releases:
-  # 1. Deploy shared group-plane-config ConfigMap into every multicast app namespace
-  #    (plus optional in-cluster reflector when reflectorEnabled=true).
   - name: group-plane
     namespace: group-plane
     createNamespace: true
@@ -36,42 +38,27 @@ releases:
       - image:
           repository: {{ .Values.groupPlane.imageRepo }}
           tag: {{ .Values.groupPlane.imageTag | quote }}
+        clusterMode: sidecar
         targetNamespaces:
-          - group-plane
           - apps
         gateway:
           mode: tun
           clusterId: {{ .Values.groupPlane.clusterId }}
           reflectorActive: {{ .Values.groupPlane.reflectorActive | quote }}
           reflectorStandby: {{ .Values.groupPlane.reflectorStandby | quote }}
+        inject:
+          enabled: true
+          all: true
+          namespaces:
+            - apps
         reflector:
           enabled: {{ .Values.groupPlane.reflectorEnabled }}
           clusterId: {{ .Values.groupPlane.clusterId | quote }}
 
-  # 2A. Third-party or untouched app Helm chart: attach sidecar with zero edits
-  #     to the upstream chart using helmfile strategicMergePatches.
+  # Application charts stay unmodified. gp-inject adds the sidecar.
   - name: my-multicast-app
     namespace: apps
     createNamespace: true
     chart: ./charts/my-multicast-app
     needs:
       - group-plane/group-plane
-    strategicMergePatches:
-      - ./patches/tun-native-sidecar.yaml
-
-  # 2B. Owned app Helm chart using the group-plane-sidecar library chart:
-  #     just toggle groupPlane.enabled=true in values.
-  - name: my-owned-app
-    namespace: apps
-    createNamespace: true
-    chart: ./charts/my-owned-app
-    needs:
-      - group-plane/group-plane
-    values:
-      - groupPlane:
-          enabled: true
-          mode: tun
-          configMapName: group-plane-config
-          image:
-            repository: {{ .Values.groupPlane.imageRepo }}
-            tag: {{ .Values.groupPlane.imageTag | quote }}

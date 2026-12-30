@@ -225,6 +225,117 @@ bool gp_igmp_ingest(struct gp_igmp_table *tbl,
 	return false;
 }
 
+static bool append_ip(uint32_t *out, size_t *n, size_t cap, uint32_t ip)
+{
+	size_t i;
+
+	if (!gp_igmp_is_non_linklocal_mcast(ip))
+		return false;
+	for (i = 0; i < *n; i++) {
+		if (out[i] == ip)
+			return true;
+	}
+	if (*n >= cap)
+		return false;
+	out[(*n)++] = ip;
+	return true;
+}
+
+int gp_igmp_parse(const uint8_t *ip_pkt, size_t ip_len,
+		  uint32_t *joins, size_t *njoins, size_t join_cap,
+		  uint32_t *leaves, size_t *nleaves, size_t leave_cap)
+{
+	uint8_t ver;
+	size_t ihl;
+	size_t tot_len;
+	const uint8_t *igmp;
+	size_t igmp_len;
+	uint8_t type;
+
+	if (!ip_pkt || !joins || !njoins || !leaves || !nleaves)
+		return -1;
+	*njoins = 0;
+	*nleaves = 0;
+	if (ip_len < 28U)
+		return -1;
+
+	ver = (uint8_t)(ip_pkt[0] >> 4);
+	ihl = (size_t)(ip_pkt[0] & 0x0fU) * 4U;
+	if (ver != 4U || ihl < 20U || ihl + 8U > ip_len)
+		return -1;
+
+	tot_len = (size_t)rd_be16(ip_pkt + 2);
+	if (tot_len < ihl + 8U || tot_len > ip_len)
+		return -1;
+	if (ip_pkt[9] != 2U)
+		return -1;
+
+	igmp = ip_pkt + ihl;
+	igmp_len = tot_len - ihl;
+	type = igmp[0];
+
+	if (type == IGMP_TYPE_V1_REPORT || type == IGMP_TYPE_V2_REPORT) {
+		(void)append_ip(joins, njoins, join_cap, rd_be32(igmp + 4));
+		return 0;
+	}
+	if (type == IGMP_TYPE_V2_LEAVE) {
+		(void)append_ip(leaves, nleaves, leave_cap, rd_be32(igmp + 4));
+		return 0;
+	}
+	if (type != IGMP_TYPE_V3_REPORT || igmp_len < 8U)
+		return -1;
+
+	{
+		uint16_t nrec = rd_be16(igmp + 6);
+		uint16_t r;
+		size_t off = 8U;
+
+		for (r = 0; r < nrec; r++) {
+			uint8_t rec_type;
+			uint8_t aux_words;
+			uint16_t nsrc;
+			uint32_t grp;
+			size_t rec_size;
+
+			if (off + 8U > igmp_len)
+				break;
+			rec_type = igmp[off];
+			aux_words = igmp[off + 1];
+			nsrc = rd_be16(igmp + off + 2);
+			grp = rd_be32(igmp + off + 4);
+			rec_size = 8U + (size_t)nsrc * 4U +
+				   (size_t)aux_words * 4U;
+			if (off + rec_size > igmp_len)
+				break;
+
+			switch (rec_type) {
+			case IGMPV3_MODE_IS_EXCLUDE:
+			case IGMPV3_CHANGE_TO_EXCLUDE:
+				(void)append_ip(joins, njoins, join_cap, grp);
+				break;
+			case IGMPV3_MODE_IS_INCLUDE:
+			case IGMPV3_CHANGE_TO_INCLUDE:
+				if (nsrc == 0)
+					(void)append_ip(leaves, nleaves,
+							leave_cap, grp);
+				else
+					(void)append_ip(joins, njoins,
+							join_cap, grp);
+				break;
+			case IGMPV3_ALLOW_NEW_SOURCES:
+				if (nsrc > 0)
+					(void)append_ip(joins, njoins,
+							join_cap, grp);
+				break;
+			default:
+				break;
+			}
+			off += rec_size;
+		}
+	}
+	return 0;
+}
+
 bool gp_igmp_expire(struct gp_igmp_table *tbl,
 		    uint64_t now_ms, uint64_t timeout_ms)
 {

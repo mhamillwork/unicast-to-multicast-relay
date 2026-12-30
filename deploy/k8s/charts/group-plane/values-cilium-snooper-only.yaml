@@ -1,0 +1,19 @@
+# Cilium mode for a Kubernetes-only cluster with no VMs or off-site members.
+# Installs only the gp-igmp snooper DaemonSet. Cilium carries the multicast
+# between pods, so no bridge or reflector is needed.
+
+image:
+  repository: ghcr.io/example/group-plane
+  tag: "1.0.0"
+
+clusterMode: cilium
+
+inject:
+  enabled: false
+
+cilium:
+  bridge:
+    enabled: false
+
+reflector:
+  enabled: false

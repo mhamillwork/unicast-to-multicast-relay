@@ -34,6 +34,7 @@ enum gp_role {
 	GP_ROLE_CLOUD,
 	GP_ROLE_LAN,
 	GP_ROLE_TUN,
+	GP_ROLE_BRIDGE,
 };
 
 struct gp_reflector_ep {
@@ -75,9 +76,14 @@ struct gp_config {
 	struct gp_reflector_ep	reflectors[2];	/* 0 = active, 1 = standby */
 
 	char			lan_iface[IFNAMSIZ];
+	char			mcast_iface[IFNAMSIZ];	/* bridge: Cilium pod iface */
 	bool			has_mcast_addr;
 	struct in_addr		mcast_addr;	/* Windows KM-TEST / LAN IP */
 	uint8_t			lan_ttl;
+	uint16_t		membership_port;	/* gp-igmp publish / bridge listen */
+	uint16_t		health_port;
+	bool			bridge_standby;
+	char			bridge_peer[GP_HOST_MAX];	/* standby watches active host */
 
 	char			tun_iface[IFNAMSIZ];
 	bool			has_tun_addr;

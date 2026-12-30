@@ -6,7 +6,8 @@ Status
 ======
 
 How to build the C binaries, where each role runs, and how to operate
-and verify them. Architecture and wire formats are in ``design.rst``.
+and verify them. Required behavior is in ``SHALL.md``. Architecture
+and wire formats are in ``design.rst``.
 
 Build
 =====
@@ -19,18 +20,21 @@ Prerequisites
 - GNU ``make``
 - Standard Linux headers and glibc (``epoll``, ``recvmmsg``,
   ``sendmmsg``, ``timerfd``, ``signalfd``)
-- No external libraries
+- No external libraries for ``group-plane``
+- OpenSSL headers and libraries to build ``gp-igmp`` and ``gp-inject``
 
 Compile and test
 ----------------
 
 ::
 
-   make all          # produces bin/group-plane, bin/gpctl, bin/mcast-dummy-driver
-   make test         # runs unit tests (proto, config, log, igmp) + tests/test_e2e.sh
-   make test-tun     # runs multi-container Linux L3 TUN E2E suite (tests/test_tun_e2e.sh)
-   make test-qemu    # runs rootless 3-VM QEMU/KVM E2E suite (tests/qemu/test-qemu-vm.sh --mode tun|cloud|all)
-   make sanitize     # runs unit + E2E tests under AddressSanitizer + UBSan
+   make all          # produces bin/group-plane, bin/gpctl, bin/gp-igmp, bin/gp-inject, bin/mcast-dummy-driver
+   make test         # unit, fuzz, local cloud, Docker role matrix, memory/CPU
+   make test-cilium   # Cilium-mode kind cluster, snooper, bridge, failover
+   make test-sidecar  # sidecar-mode Helm inject with default tun gateways
+   make test-qemu    # three-VM QEMU lab with gp0, leak counter, reboot
+   make sanitize     # unit, fuzz, and local tests under AddressSanitizer + UBSan
+   make coverage     # gcov report after unit tests
    make clean        # removes build/, build-win/, and bin/
 
 Install onto a Linux VM
@@ -39,7 +43,7 @@ Install onto a Linux VM
 ::
 
    sudo make install
-   # installs /usr/local/bin/group-plane and /usr/local/bin/gpctl
+   # installs group-plane, gpctl, gp-igmp, and gp-inject to /usr/local/bin
 
 Build the AKS container image
 -----------------------------
@@ -74,7 +78,7 @@ Binaries
 
 ``bin/group-plane``
    Main daemon. Runs one role per process as set in its config file:
-   ``reflector``, ``tun``, ``cloud``, ``lan``, or ``node``.
+   ``reflector``, ``tun``, ``cloud``, ``lan``, ``bridge``, or ``node``.
 
    Flags:
 
@@ -107,6 +111,25 @@ Binaries
    - ``SERVICE_CONTROL_PARAMCHANGE`` — live-reload configuration without
      restarting the Windows Service
 
+   In ``bridge`` mode, ``SIGUSR1`` and shutdown work. ``SIGHUP`` and
+   ``SIGUSR2`` are ignored until the open ``SHALL.md`` item is done.
+
+``bin/gp-igmp``
+   Cilium-mode IGMP snooper. One process per node. Creates Cilium
+   multicast groups, programs remote subscribers, and publishes pod
+   membership to peer snoopers and the cluster bridge.
+
+   - ``-c <path>`` — configuration file (required)
+   - ``-t`` — validate configuration and exit
+   - ``SIGUSR1`` — log counters
+   - ``SIGINT`` / ``SIGTERM`` — exit cleanly
+   - ``GET /readyz`` on ``http_port`` returns 503 while Cilium's
+     multicast maps are unavailable.
+
+``bin/gp-inject``
+   Sidecar-mode mutating admission webhook. Adds the sidecar to new
+   pods in the selected namespaces.
+
 ``bin/gpctl``
    Operator and test CLI for pod unicast (``node`` mode) and multicast
    sockets (``cloud`` / ``lan`` modes):
@@ -121,13 +144,19 @@ Binaries
 Where and how each role runs
 ============================
 
-Run **one mode per host**. Never mix clusters on one reflector.
+Run **one role per host or pod**. Give each separate group plane its
+own ``cluster_id``. Use one reflector pair per group plane, or
+``cluster_id = any`` on a shared reflector.
 
-1. Reflector (Active + Standby Azure VMs)
------------------------------------------
+1. Reflector (Active + Standby Azure VMs or Kubernetes pods)
+------------------------------------------------------------
 
 **Where:** Two Linux VMs in the Azure VNet (same region as the AKS
-cluster), dedicated to one cluster id.
+cluster), or Kubernetes pods from the Helm chart
+(``reflector.enabled=true`` and ``reflector.standby.enabled=true``).
+If outside VMs or LAN gateways use an in-cluster reflector, set
+``reflector.service.type=LoadBalancer`` so the Service keeps
+``externalTrafficPolicy: Local``.
 
 **Network rules (NSG):**
 
@@ -150,8 +179,8 @@ cluster), dedicated to one cluster id.
 Repeat on the standby VM with the same ``cluster_id`` and ports. No
 VRRP, no shared VIP, no state replication between active and standby.
 
-2. Layer-3 TUN / Wintun gateway (PRIMARY for Linux VMs, Windows VMs, and K8s pods)
-----------------------------------------------------------------------------------
+2. Layer-3 TUN / Wintun gateway (default for Linux VMs, Windows VMs, and sidecar pods)
+--------------------------------------------------------------------------------------
 
 **Where:** Preferred mode everywhere ``/dev/net/tun`` (Linux) or
 ``wintun.dll`` (Windows) is available. Presents a non-loopback
@@ -168,27 +197,37 @@ built-in IGMPv2/v3 querier/snooper with zero static ``group =`` lines.
   ``C:\Program Files\group-plane\``, copy ``configs/tun-gw.conf.example``
   to ``C:\ProgramData\group-plane\tun.conf``, and run
   ``.\deploy\windows\azure-vm-tun-setup.ps1 -InstallService``.
-- **Kubernetes pod sidecar (Helm / ``helmfile`` or standalone YAML):**
-  Deploy the ``deploy/k8s/charts/group-plane/`` Helm chart (replicates
-  the shared ``group-plane-config`` ``ConfigMap`` across
-  ``targetNamespaces``; ``reflector.enabled=false`` by default for
-  external VM reflectors, or ``true`` for K8s-only/dev clusters). Attach
-  the K8s >= 1.29 native sidecar (``initContainers`` +
-  ``restartPolicy: Always`` + ``gp0`` ``startupProbe``) to existing app
-  charts either via ``helmfile`` ``strategicMergePatches``
-  (``deploy/k8s/helmfile/patches/tun-native-sidecar.yaml``) or the
-  ``deploy/k8s/charts/group-plane-sidecar/`` Helm library chart. See
-  ``deploy/k8s/helmfile/helmfile.yaml.example`` and standalone
-  ``deploy/k8s/pod-sidecar-tun.yaml``. Verified by
-  ``bash tests/k8s/test-kind-helm.sh`` and
-  ``bash tests/k8s/test-kind-tun.sh``.
+- **Kubernetes pod sidecar (sidecar-mode fallback deploy):**
+  Use this when the cluster cannot run Cilium 1.20 VXLAN multicast.
+  Install the ``deploy/k8s/charts/group-plane/`` Helm chart with
+  sidecar injection. The chart writes ``group-plane-config`` into each
+  listed app namespace and runs ``gp-inject``, a mutating webhook.
+  New pods in those namespaces receive a native sidecar automatically.
+  Replacement replicas are injected on CREATE. Application charts stay
+  unmodified. ``gateway.mode=tun`` is the default on this path.
+  ``reflector.enabled=false`` leaves the reflector on an Azure VM.
 
-2b. AKS Pod sidecar (cloud mode — L4 loopback fallback)
--------------------------------------------------------
+  ::
+
+     helm upgrade --install group-plane deploy/k8s/charts/group-plane \
+       --namespace group-plane --create-namespace \
+       -f deploy/k8s/charts/group-plane/values-sidecar.yaml
+
+  Edit the values file first: image, ``clusterId``, reflector address,
+  and the app namespaces. Recreate pods that were already running.
+  A pod that must stay untouched sets label
+  ``group-plane.io/inject=false``.
+
+  Helmfile patches and the ``group-plane-sidecar`` library chart remain
+  available when a cluster cannot run a mutating webhook. See
+  ``deploy/k8s/helmfile/helmfile.yaml.example``.
+
+2b. Sidecar pod (cloud mode — L4 loopback fallback)
+---------------------------------------------------
 
 **Where:** Sidecar container inside each AKS pod that needs multicast.
 No DaemonSet, no ``hostNetwork``, no Cilium multicast setting. Every
-multicast pod runs the same ``cloud`` mode as an Azure VM.
+multicast pod runs the same ``cloud`` fallback as an Azure VM.
 
 **How it works inside the pod:**
 
@@ -196,27 +235,24 @@ multicast pod runs the same ``cloud`` mode as an Azure VM.
    starts: ``ip link set lo multicast on && ip route replace
    239.0.0.0/8 dev lo`` inside the pod's network namespace.
 2. The ``group-plane`` sidecar starts in ``role = cloud`` on that
-   shared pod ``lo``, derives a unique 32-bit ``gateway_id`` from
-   ``status.podIP``, and talks unicast UDP (ports ``7000``/``7001``)
-   over Cilium to the cluster reflector VM.
+   shared pod ``lo``, uses a random 32-bit ``gateway_id``
+   (``gateway_id = auto``), and talks unicast UDP (ports
+   ``7000``/``7001``) over the CNI to the reflector.
 3. The application container runs unmodified using standard
    ``239.x.x.x`` multicast sockets.
 
 **Deploy:**
 
-Edit ``deploy/k8s/pod-sidecar.yaml`` with your image, ``cluster_id``,
-reflector IPs, groups, and application container, then apply:
-
-::
-
-   kubectl create namespace group-plane
-   kubectl apply -f deploy/k8s/pod-sidecar.yaml
+Use the same Helm install as the tun sidecar, with
+``gateway.mode=cloud``.
+Standalone ``deploy/k8s/pod-sidecar.yaml`` remains a fallback when a
+cluster cannot run the injector.
 
 *(The binary also retains optional ``node`` mode for unicast-native
 apps speaking ``GPM1`` directly; see ``configs/node-gw.conf.example``.)*
 
-3. Cloud gateway (Azure VM, non-Kubernetes)
--------------------------------------------
+3. Cloud fallback gateway (Azure VM, non-Kubernetes)
+----------------------------------------------------
 
 **Where:** Any Azure Linux VM running applications that bind/send
 ``239.x.x.x`` multicast sockets.
@@ -247,12 +283,12 @@ That script runs:
 **Verify:** ``sudo tcpdump -n -i eth0 net 239.0.0.0/8`` must show zero
 packets while local apps exchange traffic on ``lo``.
 
-3b. Cloud gateway (Azure Windows VM)
-------------------------------------
+3b. Cloud fallback gateway (Azure Windows VM)
+---------------------------------------------
 
 **Where:** Any Azure Windows VM running applications that bind/send
 ``239.x.x.x`` multicast sockets. Reflectors remain on Linux Azure VMs;
-the Windows binary implements the same ``GPD2``/``GPD3``/``GPC2`` wire protocol.
+the Windows binary implements the same VXLAN data plane and ``GPC2`` heartbeats.
 
 **Why KM-TEST Loopback Adapter instead of 127.0.0.1:** Windows apps
 joining on ``INADDR_ANY`` pick the default interface (the Azure NIC),
@@ -316,22 +352,88 @@ IGMP querier on the switch (or on the host bridge if bridged).
 
 The appliance requires no agent and no change.
 
+5. Sidecar-mode Kubernetes install
+----------------------------------
+
+Fallback cluster deploy, for clusters without Cilium multicast:
+
+::
+
+   helm upgrade --install group-plane deploy/k8s/charts/group-plane \
+     --namespace group-plane --create-namespace \
+     -f deploy/k8s/charts/group-plane/values-sidecar.yaml
+
+The chart installs the sidecar ConfigMap and ``gp-inject``. Every new
+pod in the listed namespaces gets a ``tun`` sidecar. Existing pods
+must be recreated. Injection is limited to those namespaces.
+
+6. Off-site cluster handoff
+---------------------------
+
+Give the other site ``docs/offsite-cluster.rst`` and one values file:
+
+- Cilium mode: ``deploy/k8s/charts/group-plane/values-offsite-cilium.yaml``
+- Sidecar mode: ``deploy/k8s/charts/group-plane/values-offsite-sidecar.yaml``
+
+Cilium mode installs ``gp-igmp`` and a bridge. Sidecar mode injects a
+sidecar into new pods in the listed namespaces. Both point at the
+Azure reflector and use the Azure ``cluster_id``.
+
+7. Cilium-mode Kubernetes install (default)
+-------------------------------------------
+
+**Where:** One BYOCNI AKS cluster with Cilium 1.20.x, VXLAN,
+``multicast-enabled=true``, and no IPsec or WireGuard between Cilium
+pods. Managed AKS Cilium stays on sidecar mode.
+
+**Deploy:**
+
+::
+
+   helm upgrade --install group-plane deploy/k8s/charts/group-plane \
+     --namespace group-plane --create-namespace \
+     -f deploy/k8s/charts/group-plane/values-cilium.yaml
+
+That install brings up the ``gp-igmp`` DaemonSet, the cluster bridge,
+and the in-cluster reflector. To keep the reflector on an Azure VM:
+
+::
+
+   helm upgrade --install group-plane deploy/k8s/charts/group-plane \
+     --namespace group-plane --create-namespace \
+     -f deploy/k8s/charts/group-plane/values-cilium-vm-reflector.yaml
+
+For a Kubernetes-only cluster with no outside members, install only
+the ``gp-igmp`` snooper:
+
+::
+
+   helm upgrade --install group-plane deploy/k8s/charts/group-plane \
+     --namespace group-plane --create-namespace \
+     -f deploy/k8s/charts/group-plane/values-cilium-snooper-only.yaml
+
+Application pods send and join ``239.x.x.x`` on the pod interface.
+They do not run a ``group-plane`` sidecar.
+
+The bridge, Azure VM gateways, and the LAN gateway all speak unicast
+VXLAN to the reflector. ``role = tun`` is the default on those VMs.
+
 Configuration reference
 =======================
 
 All configuration files use ``key = value`` syntax (``#`` comments):
 
-- ``role`` — ``reflector`` | ``tun`` | ``cloud`` | ``lan`` | ``node``
-  (required)
-- ``cluster_id`` — nonzero 32-bit integer isolation key, or ``any`` on
+- ``role`` — ``reflector`` | ``tun`` | ``cloud`` | ``lan`` | ``node`` |
+  ``bridge`` (required)
+- ``cluster_id`` — nonzero 24-bit VXLAN VNI isolation key, or ``any`` on
   reflectors to isolate multiple clusters by ID (required)
 - ``gateway_id`` — nonzero 32-bit integer or ``auto`` (CSPRNG random ID,
-  required for ``tun``, ``cloud``, ``lan``, ``node``)
+  required for ``tun``, ``cloud``, ``lan``, ``node``, ``bridge``)
 - ``gateway_id_file`` — optional file path to persist ``gateway_id = auto``
   across restarts (e.g. ``/var/lib/group-plane/gateway_id``)
 - ``bind_addr`` — IPv4 bind address (default ``0.0.0.0``)
-- ``data_port`` — UDP port for inter-gateway ``GPD2``/``GPD3`` frames
-  (default ``7000``)
+- ``data_port`` — UDP port for inter-gateway unicast VXLAN
+  (default ``7000``; Wireshark Decode As VXLAN)
 - ``ctrl_port`` — UDP port for chunked ``GPC2`` heartbeats (default
   ``7001``)
 - ``member_ctrl_port`` — UDP port for ``GPM1`` pod join/leave in ``node``
@@ -348,6 +450,15 @@ All configuration files use ``key = value`` syntax (``#`` comments):
   (default ``10000``, range ``1000..300000``)
 - ``lan_iface`` — appliance LAN interface name (Linux ``lan`` mode;
   forbidden for ``cloud``)
+- ``mcast_iface`` — Cilium pod interface in ``bridge`` mode (default
+  ``eth0``)
+- ``membership_port`` — UDP port for ``gp-igmp`` membership publishes
+  and the bridge listen socket (default ``7003``)
+- ``health_port`` — UDP port for bridge and ``gp-igmp`` health probes
+  (default ``7004``)
+- ``bridge_standby`` — ``true`` on the idle cluster bridge
+- ``bridge_peer`` — active bridge host or Service name; required when
+  ``bridge_standby = true``
 - ``mcast_addr`` — local IPv4 address for L4 multicast bind/join
   (Windows ``cloud`` KM-TEST Loopback Adapter IP e.g. ``198.18.0.1``, or
   Windows ``lan`` NIC IP)
@@ -356,9 +467,9 @@ All configuration files use ``key = value`` syntax (``#`` comments):
   ``/proc/net/{igmp,udp}`` discovery; not supported in Windows L4 mode)
 - ``advertise_active_only`` — ``true`` | ``false`` (Linux L4 ``cloud``
   suppression of idle groups with no local listener)
-- ``max_payload`` — max raw UDP payload (L4) or ``gp0`` MTU (L3) in
-  bytes (default ``1350`` for ExpressRoute non-fragmentation; max
-  ``65000``)
+- ``max_payload`` — max inner IPv4 packet size and ``gp0`` MTU in
+  bytes (default ``1350`` so the VXLAN datagram stays at 1400 bytes;
+  L4 UDP payloads are limited to ``max_payload - 28``; max ``65000``)
 - ``hb_interval_ms`` — heartbeat interval in ms (default ``1000``)
 - ``hb_miss_limit`` — missed intervals before timeout/failover (default ``3``)
 - ``log_level`` — ``off`` | ``error`` | ``warn`` | ``info`` | ``debug`` |
@@ -366,6 +477,28 @@ All configuration files use ``key = value`` syntax (``#`` comments):
 - ``group`` — ``<name> <udp_port> <mcast_addr>`` (repeatable, up to 512;
   not needed in ``tun`` mode)
 - ``static_member`` — ``<group_port> <ip>:<port>`` (``node`` mode only)
+
+``gp-igmp`` configuration
+-------------------------
+
+- ``bpf_pin_dir`` — Cilium pinned map directory (default
+  ``/sys/fs/bpf/tc/globals``)
+- ``vxlan_iface`` — Cilium VXLAN interface (default ``cilium_vxlan``)
+- ``cilium_host_iface`` — Cilium host interface (default ``cilium_host``)
+- ``bridge_host`` — bridge Service that receives membership publishes
+- ``peer_service`` — headless Service for peer snoopers
+- ``gossip_port`` — UDP port for ``GPIG`` publishes (default ``7003``)
+- ``health_port`` — UDP health probe port (default ``7004``)
+- ``http_port`` — HTTP readiness and liveness port (default ``9080``)
+- ``expire_ms`` — expiry for send-only groups and silent peers
+  (default ``25000``)
+- ``publish_ms`` — membership publish interval (default ``1000``)
+- ``startup_grace_ms`` — time before deletions are allowed (default
+  ``15000``)
+- ``query_interval_ms`` — IGMP query interval (default ``125000``)
+- ``active_querier`` — ``true`` | ``false`` (default ``true``)
+- ``log_level`` — same levels as ``group-plane``
+- ``group`` — ``<mcast_addr> <udp_port>`` static group (repeatable)
 
 Verification
 ============
@@ -380,6 +513,8 @@ Validate every shipped example config:
    ./bin/group-plane -t -c configs/cloud-gw-win.conf.example
    ./bin/group-plane -t -c configs/lan-gw.conf.example
    ./bin/group-plane -t -c configs/node-gw.conf.example
+   ./bin/group-plane -t -c configs/bridge.conf.example
+   ./bin/gp-igmp -t -c configs/gp-igmp.conf.example
 
 Dump live counters on any running instance:
 

@@ -40,6 +40,14 @@ bool gp_igmp_ingest(struct gp_igmp_table *tbl,
 		    uint64_t now_ms);
 
 /*
+ * Extract join and leave group IPs from one IPv4 IGMP packet.
+ * Returns 0 on success, -1 if the packet is not a usable IGMP report.
+ */
+int gp_igmp_parse(const uint8_t *ip_pkt, size_t ip_len,
+		  uint32_t *joins, size_t *njoins, size_t join_cap,
+		  uint32_t *leaves, size_t *nleaves, size_t leave_cap);
+
+/*
  * Expire groups not refreshed within timeout_ms.
  * Returns true if one or more groups were removed.
  */

@@ -145,6 +145,21 @@ int gp_route_src_ipv4(struct in_addr dst, struct in_addr *src_out)
 	return 0;
 }
 
+uint32_t gp_visible_src_ipv4(uint32_t src_host, struct in_addr reflector_dst)
+{
+	struct in_addr routed;
+	uint32_t routed_host;
+
+	if ((src_host >> 24) != 127U && src_host != 0)
+		return src_host;
+	if (gp_route_src_ipv4(reflector_dst, &routed) < 0)
+		return src_host;
+	routed_host = ntohl(routed.s_addr);
+	if ((routed_host >> 24) == 127U || routed_host == 0)
+		return src_host;
+	return routed_host;
+}
+
 static bool load_id_file(const char *path, uint32_t *out)
 {
 	FILE *fp;

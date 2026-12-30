@@ -1,0 +1,40 @@
+{{- if eq .Values.clusterMode "cilium" -}}
+Cilium mode is installed. Application pods speak native 239 and do not run a sidecar.
+
+This release installed:
+  - gp-igmp DaemonSet, one process per node
+{{- if .Values.cilium.bridge.enabled }}
+  - cluster bridge{{ if .Values.cilium.standby.enabled }} and standby{{ end }}
+{{- else }}
+  - no cluster bridge (Kubernetes-only install)
+{{- end }}
+{{- if .Values.reflector.enabled }}
+  - in-cluster reflector{{ if .Values.reflector.standby.enabled }} and standby{{ end }}
+{{- else if .Values.cilium.bridge.enabled }}
+  - no in-cluster reflector; the bridge uses {{ .Values.gateway.reflectorActive }}
+{{- end }}
+
+Confirm Cilium is 1.20.x, VXLAN, multicast-enabled=true, and pod
+encryption is off. gp-igmp must be Ready on every node before
+expecting cross-node 239 delivery.
+{{- else if .Values.inject.enabled -}}
+{{- $injectNs := include "group-plane.injectNamespaces" . | fromJsonArray }}
+{{- if $injectNs }}
+Sidecar mode is enabled with automatic injection.
+
+1. Confirm the app namespaces already exist:
+   {{- range $injectNs }}
+   - {{ . }}
+   {{- end }}
+2. Recreate pods that were already running. New pods and replacement
+   replicas receive a {{ .Values.gateway.mode }} sidecar automatically.
+3. A pod that must stay untouched sets label group-plane.io/inject=false.
+{{- else }}
+Sidecar mode is installed, but sidecar injection has no app namespaces yet.
+Set inject.namespaces or targetNamespaces to the namespaces that should
+receive sidecars, then upgrade the release.
+{{- end }}
+{{- else -}}
+Sidecar mode is installed without sidecar injection. Attach sidecars with the
+group-plane-sidecar library chart or the helmfile patches.
+{{- end }}

@@ -1,0 +1,159 @@
+{{- $injectNs := include "group-plane.injectNamespaces" . | fromJsonArray }}
+{{- if and (ne .Values.clusterMode "cilium") .Values.inject.enabled $injectNs }}
+{{- $fullname := include "group-plane.fullname" . }}
+{{- $ns := .Release.Namespace }}
+{{- $secretName := printf "%s-inject-tls" $fullname }}
+{{- $svcName := printf "%s-inject" $fullname }}
+{{- $existing := lookup "v1" "Secret" $ns $secretName }}
+{{- $caCert := "" }}
+{{- $tlsCert := "" }}
+{{- $tlsKey := "" }}
+{{- if and $existing $existing.data (index $existing.data "tls.crt") }}
+{{- $caCert = index $existing.data "ca.crt" }}
+{{- $tlsCert = index $existing.data "tls.crt" }}
+{{- $tlsKey = index $existing.data "tls.key" }}
+{{- else }}
+{{- $ca := genCA (printf "%s-inject" $fullname) 3650 }}
+{{- $cn := printf "%s.%s.svc" $svcName $ns }}
+{{- $cert := genSignedCert $cn nil (list $cn (printf "%s.%s.svc.cluster.local" $svcName $ns)) 3650 $ca }}
+{{- $caCert = b64enc $ca.Cert }}
+{{- $tlsCert = b64enc $cert.Cert }}
+{{- $tlsKey = b64enc $cert.Key }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inject
+type: kubernetes.io/tls
+data:
+  ca.crt: {{ $caCert }}
+  tls.crt: {{ $tlsCert }}
+  tls.key: {{ $tlsKey }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $svcName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inject
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "group-plane.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: inject
+  template:
+    metadata:
+      labels:
+        {{- include "group-plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: inject
+        group-plane.io/inject: "false"
+    spec:
+      containers:
+        - name: gp-inject
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/gp-inject"]
+          env:
+            - name: GP_INJECT_MODE
+              value: {{ .Values.gateway.mode | quote }}
+            - name: GP_INJECT_IMAGE
+              value: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+            - name: GP_INJECT_PULL_POLICY
+              value: {{ .Values.image.pullPolicy | quote }}
+            - name: GP_INJECT_CONFIGMAP
+              value: {{ .Values.gateway.configMapName | quote }}
+            - name: GP_INJECT_LOG_LEVEL
+              value: {{ .Values.gateway.logLevel | quote }}
+            - name: GP_INJECT_ALL
+              value: {{ .Values.inject.all | quote }}
+            - name: GP_INJECT_CERT
+              value: /etc/gp-inject/tls.crt
+            - name: GP_INJECT_KEY
+              value: /etc/gp-inject/tls.key
+          ports:
+            - name: https
+              containerPort: 8443
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/gp-inject
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: https
+              scheme: HTTPS
+            timeoutSeconds: 3
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 20m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ $secretName }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $svcName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inject
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "group-plane.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: inject
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8443
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ $svcName }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: inject
+webhooks:
+  - name: inject.group-plane.io
+    admissionReviewVersions: ["v1"]
+    sideEffects: None
+    failurePolicy: Fail
+    timeoutSeconds: 5
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+            {{- range $injectNs }}
+            - {{ . | quote }}
+            {{- end }}
+    clientConfig:
+      service:
+        name: {{ $svcName }}
+        namespace: {{ $ns }}
+        path: /mutate
+        port: 443
+      caBundle: {{ $caCert }}
+    rules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+        scope: Namespaced
+{{- end }}

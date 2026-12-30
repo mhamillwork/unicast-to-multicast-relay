@@ -7,8 +7,9 @@ Status
 
 Hardware that can sit on the off-site appliance LAN, run ``group-plane``
 in **lan** mode, and reach the cluster reflector over unicast. Platform
-limits are in ``platforms.rst``. The role is defined in ``design.rst``
-and installed in ``operations.rst``.
+limits are in ``platforms.rst``. The role's requirements are in
+``SHALL.md``. It is described in ``design.rst`` and installed in
+``operations.rst``.
 
 This file names current products and the NIC layout each one should
 use. It is a purchasing suggestion, not a lab parts list.
@@ -25,8 +26,8 @@ The reflector does the fan-out. This host sends **one** unicast copy
 of each LAN datagram to the active reflector, and writes **one**
 multicast datagram on the appliance VLAN for each frame the reflector
 sends back. WAN rate is the traffic that crosses the site, plus the
-20-byte ``GPD2`` header, plus one heartbeat per second. It does not
-grow with the number of cloud members.
+22-byte VXLAN and inner Ethernet header, plus one heartbeat per
+second. It does not grow with the number of cloud members.
 
 ``group-plane`` on this role is one thread: ``epoll``, then
 ``recvfrom`` / ``sendto`` per datagram. The reflector uses
@@ -59,16 +60,17 @@ reflector addresses on ``7000`` and ``7001``. A quiet group still has
 to accept a new flow from the reflector; a stateful "reply only" rule
 drops it.
 
-Stay at ``max_payload = 1350``. The framed UDP datagram then stays
-under 1400 bytes and fits a 1500-byte path. ExpressRoute gateways do
+Stay at ``max_payload = 1350``. The VXLAN datagram then stays at
+1400 bytes and fits a 1500-byte path. ExpressRoute gateways do
 not fragment. Raise ``max_payload`` only after the whole path,
 including the VPN or provider edge, is jumbo and has been measured.
 
 After boot, ``ip maddr show dev <lan_iface>`` must list every
 configured group. If the switch runs IGMP snooping and has no querier,
-enable the querier on the switch. Sixty-four groups (the config limit)
-is a small join table for the NICs below; a switch with no querier
-still drops them.
+enable the querier on the switch. The config limit is 512 groups.
+Typical deployments use far fewer, but check the NIC's multicast
+filter capacity before approaching that limit. A switch with no
+querier still drops them.
 
 On the LAN port, turn GRO and LRO off (``ethtool -K <lan_iface> gro off
 lro off``) and leave checksum offload on. Pin ``group-plane`` and that

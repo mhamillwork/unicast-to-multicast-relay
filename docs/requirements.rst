@@ -5,16 +5,19 @@ Requirements
 Status
 ======
 
-What the system must do. Platform limits are in ``platforms.rst``.
-The implementation plan is in ``design.rst``.
+``SHALL.md`` is the source of truth for what the system must do.
+This page records the problem, the scope, the performance model, and
+the acceptance tests. If anything here disagrees with ``SHALL.md``,
+``SHALL.md`` wins. Platform limits are in ``platforms.rst``. The
+implementation is described in ``design.rst``.
 
 Problem
 =======
 
 Pods, cloud VMs, and off-site hosts must share UDP group traffic:
-one send, many receivers, payload unchanged. Several clusters may
-run at the same time. Cluster A and cluster B must not see each
-other's groups.
+one send, many receivers, payload unchanged. Several group planes
+may run at the same time. Group plane A and group plane B must not
+see each other's groups.
 
 The reference network is Azure. Pods run on AKS. Virtual machines
 run in the same VNet or a peered VNet. An off-site appliance, if
@@ -24,50 +27,27 @@ unicast over VPN Gateway or ExpressRoute.
 - An Azure VNet drops ``239.x.x.x``. VPN Gateway and ExpressRoute do
   not add it back. There is no L2 in the VNet, so VRRP does not work.
 - AWS is the same unicast rule, not the example used below.
-- Cilium multicast is an in-cluster beta. It does not reach Azure VMs
-  or an off-site host, and it is not stable enough to build on.
+- Cilium multicast can carry multicast inside one Kubernetes cluster.
+  It does not reach Azure VMs or an off-site host.
 
 A design that emits ``239.x.x.x`` on an Azure NIC does not work. A
 design that depends on a paid multicast overlay is out of scope.
 
-Required outcome
-================
+Operating modes
+===============
 
-Each cluster has its own group plane.
+- **Cilium mode** is the default Kubernetes deploy. Cilium carries
+  in-cluster multicast, the IGMP snooper manages Cilium's multicast
+  tables, and one bridge connects the cluster to the reflector.
+- **Sidecar mode** is the fallback for clusters whose CNI does not
+  carry multicast. Each multicast pod runs a gateway sidecar.
+- **Cloud VMs** run the same gateway as a systemd or Windows service.
+- **Off-site appliances** keep wire multicast on their LAN, and one
+  LAN node connects that LAN to the reflector.
 
-1. A pod can send a UDP payload to a group and every current member
-   of that group in that cluster receives the same payload.
-2. Members may be pods, cloud VMs we operate, and off-site hosts.
-3. An off-site host that can only speak wire multicast keeps doing
-   so on its LAN. A host we operate on that LAN connects it to the
-   group plane.
-4. A cloud VM we operate can join the same groups. Its cloud NIC
-   carries unicast only.
-5. Cluster B receives nothing from cluster A, including when both use
-   the same group address.
-6. Cilium stays the pod unicast network. The group plane does not
-   call Cilium multicast APIs and does not require
-   ``multicast-enabled``.
-7. Azure is the reference. AKS pods (sidecar) and Azure VMs (Linux
-   and Windows) run the same **cloud** mode: ``239`` stays on the
-   worker's local loopback interface, and every cloud NIC carries
-   unicast UDP only.
-
-Payload
-=======
-
-At the member, the UDP payload is the sender's payload. No
-encryption, no rewrite, no extra bytes above the socket.
-
-The unicast hop between a gateway and the reflector uses fixed UDP
-ports and a small inter-gateway framing header carrying cluster id,
-sender gateway id, and group port. The receiving gateway strips that
-header before delivering the original payload to members.
-
-Default maximum payload size is 1350 bytes so the framed UDP packet
-stays under 1400 bytes and avoids fragmentation across ExpressRoute
-and VPN gateways (configurable up to 65000 bytes for jumbo-capable
-paths). Oversized payloads are dropped and counted.
+Sidecars and VM services use the ``gp0`` virtual multicast interface
+by default and fall back to loopback where a virtual interface is not
+permitted.
 
 Scope
 =====
@@ -76,10 +56,11 @@ In
 --
 
 - IPv4 UDP.
-- One cluster, many groups.
+- One group plane, many groups.
 - Join and leave without redeploying the cluster.
 - Static members for gateways that are always on.
 - Dynamic members for pods and VMs that come and go.
+- More than one Kubernetes cluster sharing one group plane.
 
 Out
 ---
@@ -89,7 +70,7 @@ Out
 - PIM routing, IGMP proxy products, or a multicast WAN.
 - IPv6.
 - Non-UDP.
-- Making two clusters share one group plane.
+- Letting traffic cross between two separate group planes.
 - VRRP or keepalived on Azure or AWS. Those clouds have no L2 for it.
 
 Performance
@@ -97,9 +78,10 @@ Performance
 
 State the real cost. Do not treat fan-out as free.
 
-- Local delivery on one Azure host is one copy on that host
-  (loopback or unicast to pods on the node). A real LAN, used only
-  by an off-site appliance, is one copy on that LAN.
+- Local delivery on one host is one copy on that host. A real LAN,
+  used only by an off-site appliance, is one copy on that LAN.
+- In Cilium mode, pod-to-pod traffic is copied by Cilium and does not
+  pass through the reflector.
 - Remote delivery is one unicast copy per remote gateway that has
   members, then one local copy per member behind that gateway.
 - A reflector that has G interested gateways sends at most G packets
@@ -118,23 +100,33 @@ Acceptance
 ==========
 
 These are pass/fail tests on Azure. A test that never leaves a lab
-bridge does not pass.
+bridge does not pass. The lab stages are drawn in
+``group-plane-test.html``.
 
-1. **Azure VMs.** Two VMs in one VNet. tcpdump on each NIC shows
-   unicast UDP only, no ``239.0.0.0/8`` destinations. The receiving
-   application still gets the payload from loopback.
-2. **AKS.** A pod sends ``239.x.x.x`` on its pod loopback to its
-   ``cloud`` sidecar. An Azure VM in the same cluster receives the same
-   payload. tcpdump on the node NIC and the VM NIC shows unicast only.
-3. **Off-site appliance.** The appliance sends wire multicast on its
+1. **Azure VMs.** Two VMs in one VNet using ``gp0``. tcpdump on each
+   NIC shows unicast UDP only, with no non-link-local multicast
+   destinations. The receiving application still gets the payload.
+2. **Cilium mode.** Two pods on different nodes exchange ``239.x.x.x``
+   through Cilium. An Azure VM in the same group plane exchanges the
+   same payload with those pods through the bridge and reflector. A
+   group with only pod members never reaches the reflector. tcpdump
+   on the node NIC and the VM NIC shows unicast only.
+3. **Sidecar mode.** On a cluster without Cilium multicast, an
+   injected sidecar relays a pod's ``239.x.x.x`` to an Azure VM in
+   the same group plane. tcpdump on the node NIC and the VM NIC shows
+   unicast only.
+4. **Off-site appliance.** The appliance sends wire multicast on its
    LAN. A pod in the matching AKS cluster receives the payload. The
    reverse works. A capture on VPN Gateway or ExpressRoute shows
    unicast only.
-4. **Isolation.** Two AKS clusters, same group address, each with its
-   own reflector. No payload crosses.
-5. **Membership.** A pod leaves. Within the heartbeat timeout it
+5. **Isolation.** Two AKS clusters, same group address, separate
+   group planes. No payload crosses.
+6. **Membership.** A pod leaves. Within the heartbeat timeout it
    stops receiving. A new pod joins and starts receiving without a
-   process restart on the sender.
-6. **Cilium upgrade.** Pod sidecar unicast to the cluster reflector
-   still works on the supported Cilium majors without turning Cilium
-   multicast on.
+   process restart on the sender. A pod that only listens is
+   included.
+7. **Failover.** Losing the active reflector or the active bridge
+   moves traffic to the standby. In-cluster Cilium traffic continues
+   during the gap.
+8. **Cilium upgrade.** Cilium mode works on the supported Cilium
+   release, and sidecar mode works on a CNI without multicast.

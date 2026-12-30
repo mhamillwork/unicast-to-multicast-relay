@@ -1,0 +1,368 @@
+{{- if eq .Values.clusterMode "cilium" }}
+{{- $fullname := include "group-plane.fullname" . }}
+{{- $activeEp := include "group-plane.reflectorActiveEndpoint" . }}
+{{- $standbyEp := include "group-plane.reflectorStandbyEndpoint" . }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}-igmp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: igmp
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}-igmp
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fullname }}-igmp
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullname }}-igmp
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}-igmp
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-igmp-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: igmp
+data:
+  gp-igmp.conf: |
+    bpf_pin_dir = /sys/fs/bpf/tc/globals
+    vxlan_iface = cilium_vxlan
+    cilium_host_iface = cilium_host
+    {{- if .Values.cilium.bridge.enabled }}
+    bridge_host = {{ $fullname }}-bridge
+    {{- end }}
+    peer_service = {{ $fullname }}-igmp
+    gossip_port = {{ .Values.cilium.membershipPort }}
+    health_port = {{ .Values.cilium.healthPort }}
+    http_port = {{ .Values.cilium.httpPort }}
+    expire_ms = 25000
+    publish_ms = 1000
+    startup_grace_ms = {{ .Values.cilium.startupGraceMs }}
+    query_interval_ms = {{ .Values.cilium.queryIntervalMs }}
+    active_querier = {{ .Values.cilium.activeQuerier }}
+    log_level = {{ .Values.cilium.logLevel }}
+    {{- range $g := .Values.cilium.staticGroups }}
+    group = {{ $g }}
+    {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-igmp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: igmp
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: {{ include "group-plane.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: igmp
+  ports:
+    - name: gossip
+      port: {{ .Values.cilium.membershipPort }}
+      protocol: UDP
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $fullname }}-igmp
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: igmp
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "group-plane.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: igmp
+  template:
+    metadata:
+      labels:
+        {{- include "group-plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: igmp
+    spec:
+      serviceAccountName: {{ $fullname }}-igmp
+      hostNetwork: {{ .Values.cilium.hostNetwork }}
+      hostPID: {{ .Values.cilium.hostPID }}
+      dnsPolicy: {{ .Values.cilium.dnsPolicy }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cilium.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cilium.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.cilium.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: gp-igmp
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/gp-igmp"]
+          args: ["-c", "/etc/gp-igmp/gp-igmp.conf"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          securityContext:
+            {{- toYaml .Values.cilium.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.cilium.httpPort }}
+              hostPort: {{ .Values.cilium.httpPort }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 3
+          {{- with .Values.cilium.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/gp-igmp
+              readOnly: true
+            - name: bpf
+              mountPath: /sys/fs/bpf
+            - name: run-cilium
+              mountPath: /var/run/cilium
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-igmp-config
+        - name: bpf
+          hostPath:
+            path: /sys/fs/bpf
+            type: Directory
+        - name: run-cilium
+          hostPath:
+            path: /var/run/cilium
+            type: Directory
+{{- if .Values.cilium.bridge.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-bridge-config
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bridge
+data:
+  bridge.conf: |
+    role = bridge
+    cluster_id = {{ .Values.gateway.clusterId }}
+    gateway_id = auto
+    bind_addr = 0.0.0.0
+    data_port = {{ .Values.gateway.dataPort }}
+    ctrl_port = {{ .Values.gateway.ctrlPort }}
+    membership_port = {{ .Values.cilium.membershipPort }}
+    health_port = {{ .Values.cilium.healthPort }}
+    reflector_active = {{ $activeEp }}
+    {{- if $standbyEp }}
+    reflector_standby = {{ $standbyEp }}
+    {{- end }}
+    mcast_iface = eth0
+    max_payload = {{ .Values.gateway.maxPayload }}
+    hb_interval_ms = {{ .Values.gateway.hbIntervalMs }}
+    hb_miss_limit = {{ .Values.gateway.hbMissLimit }}
+    log_level = {{ .Values.cilium.logLevel }}
+    {{- range $g := .Values.cilium.bridgeGroups }}
+    group = {{ $g }}
+    {{- end }}
+{{- if .Values.cilium.standby.enabled }}
+  bridge-standby.conf: |
+    role = bridge
+    cluster_id = {{ .Values.gateway.clusterId }}
+    gateway_id = auto
+    bind_addr = 0.0.0.0
+    data_port = {{ .Values.gateway.dataPort }}
+    ctrl_port = {{ .Values.gateway.ctrlPort }}
+    membership_port = {{ .Values.cilium.membershipPort }}
+    health_port = {{ .Values.cilium.healthPort }}
+    reflector_active = {{ $activeEp }}
+    {{- if $standbyEp }}
+    reflector_standby = {{ $standbyEp }}
+    {{- end }}
+    mcast_iface = eth0
+    max_payload = {{ .Values.gateway.maxPayload }}
+    hb_interval_ms = {{ .Values.gateway.hbIntervalMs }}
+    hb_miss_limit = {{ .Values.gateway.hbMissLimit }}
+    log_level = {{ .Values.cilium.logLevel }}
+    bridge_standby = true
+    bridge_peer = {{ $fullname }}-bridge
+    {{- range $g := .Values.cilium.bridgeGroups }}
+    group = {{ $g }}
+    {{- end }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fullname }}-bridge
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bridge
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "group-plane.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: bridge
+  ports:
+    - name: membership
+      port: {{ .Values.cilium.membershipPort }}
+      protocol: UDP
+    - name: health
+      port: {{ .Values.cilium.healthPort }}
+      protocol: UDP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-bridge
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bridge
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "group-plane.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: bridge
+  template:
+    metadata:
+      labels:
+        {{- include "group-plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: bridge
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: bridge
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-c", "/etc/group-plane/bridge.conf"]
+          securityContext:
+            capabilities:
+              add: ["NET_RAW"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/group-plane
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-bridge-config
+            items:
+              - key: bridge.conf
+                path: bridge.conf
+{{- if .Values.cilium.standby.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-bridge-standby
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "group-plane.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bridge-standby
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "group-plane.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: bridge-standby
+  template:
+    metadata:
+      labels:
+        {{- include "group-plane.labels" . | nindent 8 }}
+        app.kubernetes.io/component: bridge-standby
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: bridge
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-c", "/etc/group-plane/bridge-standby.conf"]
+          securityContext:
+            capabilities:
+              add: ["NET_RAW"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/group-plane
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}-bridge-config
+            items:
+              - key: bridge-standby.conf
+                path: bridge-standby.conf
+{{- end }}
+{{- end }}
+{{- end }}

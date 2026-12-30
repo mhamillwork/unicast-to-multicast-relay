@@ -515,20 +515,12 @@ static void handle_tun_rx(struct win_tun_ctx *ctx)
 		ctx->stats.tun_rx_pkts++;
 
 		if (ctx->ref_resolved[ctx->active_ref]) {
-			struct gp_data_hdr hdr;
 			size_t frame_len;
 
-			memset(&hdr, 0, sizeof(hdr));
-			hdr.cluster_id = ctx->cfg->cluster_id;
-			hdr.sender_id = ctx->gateway_id;
-			hdr.group_ip = dst_ip;
-			hdr.group_port = 0;
-			hdr.payload_len = (uint16_t)tot_len;
-			hdr.is_l3 = true;
-
-			frame_len = gp_encode_data(ctx->frame_buf,
-						   sizeof(ctx->frame_buf),
-						   &hdr, pkt);
+			frame_len = gp_vxlan_encode_ip(ctx->frame_buf,
+						       sizeof(ctx->frame_buf),
+						       ctx->cfg->cluster_id,
+						       pkt, tot_len);
 			if (frame_len > 0) {
 				if (sendto(ctx->igw_data_sock,
 					   (const char *)ctx->frame_buf,
@@ -559,7 +551,7 @@ static void handle_igw_data(struct win_tun_ctx *ctx)
 	unsigned int budget;
 
 	for (budget = 0; budget < TUN_MAX_DRAIN; budget++) {
-		struct gp_data_hdr hdr;
+		struct gp_vxlan_pkt vx;
 		const uint8_t *raw_ip = NULL;
 		uint8_t ver;
 		size_t ihl;
@@ -585,19 +577,15 @@ static void handle_igw_data(struct win_tun_ctx *ctx)
 			ctx->stats.bad_src_drops++;
 			continue;
 		}
-		if (gp_decode_data(ctx->rx_buf, (size_t)n, &hdr, &raw_ip) < 0 ||
-		    !hdr.is_l3)
+		if (gp_vxlan_decode(ctx->rx_buf, (size_t)n, &vx) < 0)
 			continue;
-		if (hdr.cluster_id != ctx->cfg->cluster_id) {
+		raw_ip = vx.ip_pkt;
+		if (vx.vni != ctx->cfg->cluster_id) {
 			ctx->stats.bad_cluster_drops++;
 			continue;
 		}
-		if (hdr.sender_id == ctx->gateway_id) {
-			ctx->stats.loop_drops++;
-			continue;
-		}
-		if (hdr.payload_len > ctx->cfg->max_payload ||
-		    hdr.payload_len < 20U) {
+		if (vx.ip_len > ctx->cfg->max_payload ||
+		    vx.ip_len < 20U) {
 			ctx->stats.oversize_drops++;
 			continue;
 		}
@@ -606,11 +594,11 @@ static void handle_igw_data(struct win_tun_ctx *ctx)
 		ihl = (size_t)(raw_ip[0] & 0x0fU) * 4U;
 		tot_len = (size_t)rd_be16(raw_ip + 2);
 		if (ver != 4U || ihl < 20U || tot_len < ihl ||
-		    tot_len > hdr.payload_len || raw_ip[9] == 2U)
+		    tot_len > vx.ip_len || raw_ip[9] == 2U)
 			continue;
 
 		dst_ip = rd_be32(raw_ip + 16);
-		if (dst_ip != hdr.group_ip ||
+		if (dst_ip != vx.group_ip ||
 		    !gp_igmp_is_non_linklocal_mcast(dst_ip))
 			continue;
 		if (!is_group_subscribed(ctx, dst_ip))

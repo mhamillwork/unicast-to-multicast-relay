@@ -1,10 +1,11 @@
 # Active or Standby Reflector VM (Linux)
 # Run two VMs per cluster with identical cluster_id and ports (no VRRP needed).
 # Gateways send to active and fail over to standby after 3 missed heartbeats.
-# Serves both L3 (role = tun, GPD3) and L4 (role = cloud/lan/node, GPD2) gateways.
+# Serves tun, cloud, lan, node, and bridge gateways on one VXLAN data plane.
+# cluster_id is the VXLAN VNI and must fit in 24 bits.
 
 role = reflector
-# Use a nonzero 32-bit integer for single-cluster isolation, or 'any' to isolate
+# Use a nonzero 24-bit integer for single-cluster isolation, or 'any' to isolate
 # multiple clusters on one reflector pair by each gateway's cluster_id.
 cluster_id = 1001
 
@@ -12,7 +13,7 @@ bind_addr = 0.0.0.0
 data_port = 7000
 ctrl_port = 7001
 
-# 1350 bytes keeps framed UDP under 1400 bytes (ExpressRoute / VPN safe)
+# 1350-byte inner IPv4 plus 22-byte VXLAN/Ethernet keeps UDP at 1400 bytes
 max_payload = 1350
 hb_interval_ms = 1000
 hb_miss_limit = 3

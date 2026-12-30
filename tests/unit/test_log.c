@@ -36,7 +36,6 @@ static void test_filtering_and_cycle(void)
 	assert(!gp_log_enabled(GP_LOG_INFO));
 	assert(strcmp(gp_log_level_name(GP_LOG_OFF), "off") == 0);
 
-	/* Macro must short-circuit without evaluating arguments when disabled */
 	gp_trace("should not run: %d", ++side_effect);
 	assert(side_effect == 0);
 

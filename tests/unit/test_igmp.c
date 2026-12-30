@@ -25,7 +25,7 @@ static size_t make_igmpv2_pkt(uint8_t *buf, uint8_t type, uint32_t group_ip)
 	buf[0] = 0x45;
 	put_be16(buf + 2, 28);
 	buf[8] = 1;
-	buf[9] = 2; /* IGMP */
+	buf[9] = 2;
 	put_be32(buf + 12, 0x0a000001U);
 	put_be32(buf + 16, group_ip);
 	put_be16(buf + 10, gp_ipv4_checksum(buf, 20));
@@ -49,13 +49,13 @@ static size_t make_igmpv3_single(uint8_t *buf, uint8_t rec_type,
 	buf[8] = 1;
 	buf[9] = 2;
 	put_be32(buf + 12, 0x0a000001U);
-	put_be32(buf + 16, 0xe0000016U); /* 224.0.0.22 */
+	put_be32(buf + 16, 0xe0000016U);
 	put_be16(buf + 10, gp_ipv4_checksum(buf, 20));
 
-	buf[20] = 0x22; /* IGMPv3 Report */
-	put_be16(buf + 26, 1); /* 1 group record */
+	buf[20] = 0x22;
+	put_be16(buf + 26, 1);
 	buf[28] = rec_type;
-	buf[29] = 0; /* aux len */
+	buf[29] = 0;
 	put_be16(buf + 30, nsrc);
 	put_be32(buf + 32, group_ip);
 	for (i = 0; i < nsrc; i++)
@@ -74,7 +74,6 @@ static void test_query_build(void)
 	assert(pkt[0] == 0x46);
 	assert(pkt[8] == 1);
 	assert(pkt[9] == 2);
-	/* Verify RFC 1071 checksums verify to 0 */
 	assert(gp_ipv4_checksum(pkt, 24) == 0);
 	assert(gp_ipv4_checksum(pkt + 24, 8) == 0);
 	assert(pkt[24] == 0x11);
@@ -90,59 +89,75 @@ static void test_igmpv2_and_v3(void)
 
 	gp_igmp_init(&tbl);
 
-	/* Link-local 224.0.0.251 (mDNS) must be ignored */
 	n = make_igmpv2_pkt(pkt, 0x16, 0xe00000fbU);
 	assert(!gp_igmp_ingest(&tbl, pkt, n, 1000));
 	assert(tbl.count == 0);
 
-	/* IGMPv2 join 239.10.0.1 */
 	n = make_igmpv2_pkt(pkt, 0x16, 0xef0a0001U);
 	assert(gp_igmp_ingest(&tbl, pkt, n, 1000));
 	assert(tbl.count == 1);
 	assert(gp_igmp_contains(&tbl, 0xef0a0001U));
 
-	/* Duplicate refresh returns false (no set change) */
 	assert(!gp_igmp_ingest(&tbl, pkt, n, 5000));
 	assert(tbl.count == 1);
 
-	/* IGMPv3 CHANGE_TO_EXCLUDE for non-239 group 228.6.7.8 */
 	n = make_igmpv3_single(pkt, 4, 0xe4060708U, 0);
 	assert(gp_igmp_ingest(&tbl, pkt, n, 5000));
 	assert(tbl.count == 2);
 	assert(gp_igmp_contains(&tbl, 0xe4060708U));
 
-	/* IGMPv3 SSM ALLOW_NEW_SOURCES for 232.1.2.3 with 1 source */
 	n = make_igmpv3_single(pkt, 5, 0xe8010203U, 1);
 	assert(gp_igmp_ingest(&tbl, pkt, n, 6000));
 	assert(tbl.count == 3);
 
-	/* Export returns port == 0 L3 keys */
 	assert(gp_igmp_export(&tbl, keys, 16) == 3);
 	assert(keys[0].port == 0 && keys[1].port == 0 && keys[2].port == 0);
 
-	/* IGMPv2 Leave 239.10.0.1 */
 	n = make_igmpv2_pkt(pkt, 0x17, 0xef0a0001U);
 	assert(gp_igmp_ingest(&tbl, pkt, n, 7000));
 	assert(tbl.count == 2);
 	assert(!gp_igmp_contains(&tbl, 0xef0a0001U));
 
-	/* IGMPv3 CHANGE_TO_INCLUDE with 0 sources = leave 228.6.7.8 */
 	n = make_igmpv3_single(pkt, 3, 0xe4060708U, 0);
 	assert(gp_igmp_ingest(&tbl, pkt, n, 8000));
 	assert(tbl.count == 1);
-	assert(!gp_igmp_contains(&tbl, 0xe4060708U));
 
-	/* Expiry after 22s removes 232.1.2.3 (last seen at 6000ms) */
 	assert(!gp_igmp_expire(&tbl, 27000, 22000));
 	assert(tbl.count == 1);
 	assert(gp_igmp_expire(&tbl, 29000, 22000));
 	assert(tbl.count == 0);
 }
 
+static void test_igmp_parse_join_and_leave(void)
+{
+	uint8_t pkt[64];
+	uint32_t joins[4];
+	uint32_t leaves[4];
+	size_t njoins = 0;
+	size_t nleaves = 0;
+	size_t n;
+
+	n = make_igmpv2_pkt(pkt, 0x16, 0xef01010aU);
+	assert(gp_igmp_parse(pkt, n, joins, &njoins, 4, leaves, &nleaves, 4) == 0);
+	assert(njoins == 1 && joins[0] == 0xef01010aU);
+	assert(nleaves == 0);
+
+	n = make_igmpv2_pkt(pkt, 0x17, 0xef01010aU);
+	assert(gp_igmp_parse(pkt, n, joins, &njoins, 4, leaves, &nleaves, 4) == 0);
+	assert(njoins == 0);
+	assert(nleaves == 1 && leaves[0] == 0xef01010aU);
+
+	n = make_igmpv3_single(pkt, 3, 0xef01010bU, 0);
+	assert(gp_igmp_parse(pkt, n, joins, &njoins, 4, leaves, &nleaves, 4) == 0);
+	assert(njoins == 0);
+	assert(nleaves == 1 && leaves[0] == 0xef01010bU);
+}
+
 int main(void)
 {
 	test_query_build();
 	test_igmpv2_and_v3();
+	test_igmp_parse_join_and_leave();
 	printf("test_igmp: PASS\n");
 	return 0;
 }

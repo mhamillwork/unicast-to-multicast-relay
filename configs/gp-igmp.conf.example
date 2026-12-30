@@ -1,0 +1,24 @@
+# gp-igmp DaemonSet (one process per Cilium node)
+# Control plane only. Cilium still copies the multicast data packets.
+
+bpf_pin_dir = /sys/fs/bpf/tc/globals
+vxlan_iface = cilium_vxlan
+cilium_host_iface = cilium_host
+
+# Bridge Service DNS name that receives membership publishes
+bridge_host = group-plane-bridge
+# Headless Service DNS name used to gossip with peer gp-igmp nodes
+peer_service = group-plane-igmp
+
+gossip_port = 7003
+health_port = 7004
+http_port = 9080
+expire_ms = 25000
+publish_ms = 1000
+startup_grace_ms = 15000
+query_interval_ms = 125000
+active_querier = true
+log_level = info
+
+# Known send-only groups, created before the first packet
+# group = 239.1.1.10 5000

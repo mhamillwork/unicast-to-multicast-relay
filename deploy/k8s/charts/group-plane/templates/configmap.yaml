@@ -1,7 +1,5 @@
-{{- $namespaces := .Values.targetNamespaces }}
-{{- if not $namespaces }}
-{{- $namespaces = list .Release.Namespace }}
-{{- end }}
+{{- if ne .Values.clusterMode "cilium" }}
+{{- $namespaces := include "group-plane.gatewayNamespaces" . | fromJsonArray }}
 {{- $activeEp := include "group-plane.reflectorActiveEndpoint" . }}
 {{- $standbyEp := include "group-plane.reflectorStandbyEndpoint" . }}
 {{- $mode := .Values.gateway.mode }}
@@ -58,5 +56,6 @@ data:
     {{- end }}
 {{- else }}
 {{- fail (printf "Unsupported gateway.mode '%s' (expected 'tun' or 'cloud')" $mode) }}
+{{- end }}
 {{- end }}
 {{- end }}

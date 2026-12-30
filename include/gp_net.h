@@ -26,6 +26,8 @@ void gp_net_cleanup(void);
 
 int gp_resolve_ipv4(const char *host, struct in_addr *out);
 int gp_route_src_ipv4(struct in_addr dst, struct in_addr *src_out);
+/* Loopback sources are martians on a remote gp0; substitute a routable IP. */
+uint32_t gp_visible_src_ipv4(uint32_t src_host, struct in_addr reflector_dst);
 uint32_t gp_auto_gateway_id(const char *id_file);
 
 #ifdef _WIN32
@@ -65,5 +67,6 @@ bool gp_sockaddr_eq(const struct sockaddr_in *a, const struct sockaddr_in *b);
 int gp_run_reflector(struct gp_config *cfg);
 int gp_run_gateway(struct gp_config *cfg);
 int gp_run_tun(struct gp_config *cfg);
+int gp_run_bridge(struct gp_config *cfg);
 
 #endif /* GP_NET_H */
